@@ -155,15 +155,15 @@
                 >A</button>
               </div>
             </div>
-            <!-- 桌面端双栏排版：切换后仅支持点击左右热区翻页（滚轮/触摸滚动禁用） -->
-            <div v-if="!isMobile" class="fr-setting-row">
+            <!-- 双栏排版：仅平板横屏/桌面提供，竖屏空间不足仍用单栏滚动 -->
+            <div v-if="canTwoPage" class="fr-setting-row">
               <span>排版</span>
               <el-radio-group v-model="epubTwoPage" size="small">
                 <el-radio-button :value="false">单栏滚动</el-radio-button>
                 <el-radio-button :value="true">双栏翻页</el-radio-button>
               </el-radio-group>
             </div>
-            <div v-if="!isMobile && epubTwoPage" class="fr-setting-tip">整本书连续排为左右书页，点击页面左右两侧即可翻书，不再滚动</div>
+            <div v-if="canTwoPage && epubTwoPage" class="fr-setting-tip">整本书连续排为左右书页，点击页面左右两侧即可翻书，不再滚动</div>
             <div class="fr-setting-row">
               <span>两端对齐</span>
               <el-switch v-model="justify" />
@@ -459,7 +459,7 @@ import { createProgressWriter } from '@/utils/progressWriter'
 import { getToken } from '@/api/auth'
 import { staticBase, API_BASE } from '@/config'
 import { loadReaderPrefs, saveReaderPrefs, READER_FONT_OPTIONS, DEFAULT_FONT_FAMILY } from '@/utils/readerPrefs'
-import { useIsMobile } from '@/utils/useDevice'
+import { useDevice, useIsMobile } from '@/utils/useDevice'
 import { useTtsPlayer, splitSentences, normTtsText } from '@/utils/ttsPlayer'
 import { nativeFetch } from '@/utils/nativeHttp'
 
@@ -651,6 +651,9 @@ const theme = ref(initTheme)
 // 字体：优先共享键 fontFamily，回退旧键 foliFont
 const fontFamily = ref(stored.fontFamily || DEFAULT_FONT_FAMILY)
 const isMobile = useIsMobile()
+const { deviceType } = useDevice()
+// 双栏排版至少要有平板横屏/桌面宽度（>=1024px），竖屏平板仍用单栏滚动
+const canTwoPage = computed(() => deviceType.value === 'desktop')
 // 一次性迁移：旧版默认/缓存的 foliFlow='paginated' 会导致滚动无法翻章（只能左右翻页），
 // 统一迁移为 scrolled；用户后续手动切换的偏好会被尊重。
 if (!stored._foliFlowMigrated) {
@@ -664,7 +667,7 @@ const justify = ref(stored.foliJustify ?? true)
 // 桌面端双栏翻页：双栏排版 + 禁用滚轮/触摸滚动，只能通过点击左右热区翻页。
 // 沿用 readerPrefs 中预留的 epubTwoPage 键持久化；手机端始终回到单栏滚动。
 const epubTwoPage = ref(!!stored.epubTwoPage)
-const desktopTwoPage = computed(() => !isMobile.value && !isPdf.value && epubTwoPage.value)
+const desktopTwoPage = computed(() => canTwoPage.value && !isMobile.value && !isPdf.value && epubTwoPage.value)
 
 watch(epubTwoPage, () => {
   if (isMobile.value) return

@@ -951,7 +951,9 @@ onActivated(() => {
 }
 
 .detail-actions :deep(.el-button--primary) {
-  background: linear-gradient(135deg, var(--app-primary), color-mix(in srgb, var(--app-primary) 55%, #8b5cf6));
+  /* 与设置页一致：不依赖 color-mix，避免旧版 WebView 下按钮变成白底白字而“消失” */
+  background-color: var(--app-primary);
+  background-image: var(--app-gradient);
   border: none;
   box-shadow: 0 8px 20px color-mix(in srgb, var(--app-primary) 35%, transparent);
   transition: all 0.25s ease;

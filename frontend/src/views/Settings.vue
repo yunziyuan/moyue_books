@@ -254,7 +254,9 @@ onMounted(syncFromRoute)
   color: var(--app-primary);
 }
 .nav-item.active {
-  background: linear-gradient(135deg, var(--app-primary), color-mix(in srgb, var(--app-primary) 55%, #8b5cf6));
+  /* 兜底底色 + JS 计算好的渐变：旧版 WebView 不支持 color-mix 时仍能保证白字可见 */
+  background-color: var(--app-primary);
+  background-image: var(--app-gradient);
   color: #fff;
   box-shadow: 0 8px 20px color-mix(in srgb, var(--app-primary) 35%, transparent);
 }

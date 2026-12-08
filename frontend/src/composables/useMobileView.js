@@ -1,6 +1,7 @@
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { PHONE_MAX_WIDTH } from '@/utils/useDevice'
 
-const MOBILE_MAX_WIDTH = 768
+const MOBILE_MAX_WIDTH = PHONE_MAX_WIDTH
 const isMobileNow = () => typeof window !== 'undefined' && window.innerWidth <= MOBILE_MAX_WIDTH
 
 /**

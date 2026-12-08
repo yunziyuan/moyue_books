@@ -298,6 +298,7 @@ import { bookApi } from '@/api/book'
 import { reviewApi } from '@/api/review'
 import { wsApiBase } from '@/config'
 import { loadReaderPrefs, saveReaderPrefs, READER_FONT_OPTIONS } from '@/utils/readerPrefs'
+import { TABLET_MAX_WIDTH } from '@/utils/useDevice'
 import { markdownToText } from '@/utils/markdown'
 import { copyText } from '@/utils/clipboard'
 import { notifyProgressUpdate } from '@/utils/progressSync'
@@ -1450,7 +1451,7 @@ const pdfPageGroups = computed(() => {
 // 切换布局：窄屏自动回退单页；切到双页自动调整缩放让两页并排完整显示，切回单页恢复原缩放
 let singlePageScaleBeforeTwo = null
 const onPdfLayoutChange = async (val) => {
-  if (val === 'two' && window.innerWidth <= 768) {
+  if (val === 'two' && isNarrow()) {
     pdfLayout.value = 'single'
     ElMessage.warning('双页平铺需要较宽的屏幕，已自动回退单页')
     return
@@ -2255,8 +2256,8 @@ const updateProgressFromChapter = () => {
 }
 
 // === PDF 渲染 ===
-// 窄屏（手机）判定与 PDF 自适应宽度相关状态
-const isNarrow = () => window.innerWidth <= 768
+// 窄屏（手机 + 平板竖屏）判定与 PDF 自适应宽度相关状态：双页需要 >=1024px 的可用宽度
+const isNarrow = () => window.innerWidth < TABLET_MAX_WIDTH
 let mobileFitActive = false // 当前是否处于手机端“适配宽度”状态（用户手动缩放后置否）
 let pdfBasePageWidth = 0    // scale=1 时的首页宽度，用于 resize 时重算适配缩放
 
@@ -2280,7 +2281,7 @@ const loadPDF = async () => {
     pdfLoading.value = true
     const firstPage = await pdfDoc.getPage(1)
     // 窄屏强制回退单页（之前可能保存过双页偏好）
-    if (window.innerWidth <= 768 && pdfLayout.value === 'two') {
+    if (isNarrow() && pdfLayout.value === 'two') {
       pdfLayout.value = 'single'
     }
     // 自动适配缩放：

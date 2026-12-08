@@ -1,11 +1,12 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { PHONE_MAX_WIDTH } from '@/utils/useDevice'
 
 // 响应式断点 -> 网格每行列数（与书架页一致）
 const GRID_BREAKPOINTS = [
   { min: 1920, cols: 8 },
   { min: 1200, cols: 6 },
   { min: 992, cols: 4 },
-  { min: 768, cols: 3 }
+  { min: PHONE_MAX_WIDTH + 1, cols: 3 }
 ]
 
 function gridColumns() {
@@ -16,7 +17,7 @@ function gridColumns() {
   return 2 // xs
 }
 
-const MOBILE_MAX_WIDTH = 768
+const MOBILE_MAX_WIDTH = PHONE_MAX_WIDTH
 const isMobileNow = () => window.innerWidth <= MOBILE_MAX_WIDTH
 
 /**

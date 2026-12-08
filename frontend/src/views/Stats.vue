@@ -1308,4 +1308,5 @@ onMounted(() => {
     padding: 12px;
   }
 }
+
 </style>

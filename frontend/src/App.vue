@@ -6,25 +6,29 @@
     <!-- 登录 / 分享预览等独立页面：全屏渲染，不套应用框架 -->
     <router-view v-if="isPublicPage" />
 
-    <!-- 手机端：H5 版外壳 -->
-    <MobileLayout v-else-if="isMobile" />
+    <!-- 仅手机使用 H5 外壳；平板与桌面均与网页版一致使用侧栏布局 -->
+    <MobileLayout v-else-if="deviceType === 'phone'" />
 
-    <!-- 桌面端：PC 版侧边栏布局 -->
     <DesktopLayout v-else />
   </div>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import AgreementGate from '@/components/AgreementGate.vue'
 import MobileLayout from '@/components/MobileLayout.vue'
 import DesktopLayout from '@/components/DesktopLayout.vue'
 import { hasAgreedAgreement } from '@/utils/agreement'
-import { useIsMobile } from '@/utils/useDevice'
+import { useDevice } from '@/utils/useDevice'
 
 const route = useRoute()
-const isMobile = useIsMobile()
+const { deviceType, layoutDevice } = useDevice()
+
+// 供全局/页面 CSS 区分手机与平板触控布局
+watchEffect(() => {
+  document.documentElement.dataset.device = layoutDevice.value
+})
 
 // 首次使用协议门禁
 const agreementAgreed = ref(hasAgreedAgreement())
@@ -45,6 +49,7 @@ const isPublicPage = computed(() =>
 <style scoped>
 .app-container {
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 </style>
@@ -136,6 +141,19 @@ html[data-page-transition="off"] .page-fade-leave-to {
 
   .el-dialog .el-date-editor {
     width: 100% !important;
+  }
+}
+
+/* ===== 平板：仅限制弹层宽度，其余尺寸与网页版保持一致 ===== */
+@media (min-width: 769px) {
+  html[data-device="tablet"] .el-dialog {
+    max-width: min(720px, 90vw) !important;
+  }
+  html[data-device="tablet"] .el-message-box {
+    max-width: min(520px, 90vw) !important;
+  }
+  html[data-device="tablet"] .el-drawer {
+    max-width: min(480px, 90vw) !important;
   }
 }
 

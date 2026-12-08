@@ -341,4 +341,14 @@ html[data-menu-glow="on"] :deep(.el-menu-item.is-active) {
     padding: 20px;
   }
 }
+
+/* 平板：尺寸与网页版一致，仅避让刘海/手势区 */
+html[data-device="tablet"] .main-content {
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+}
+html[data-device="tablet"] .main-content.is-reader {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
 </style>
