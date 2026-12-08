@@ -63,21 +63,23 @@ fnos/
 
 ## 开发者证书签名（fnpack 1.3.x / 应用中心上架）
 
-从 fnpack 1.3.x 起，`fnpack build` 默认要求开发者证书签名，缺少证书会直接失败。在飞牛开发者平台用 `developer.csr` 申请并下载证书后，把私钥和证书放到仓库根目录：
+从 fnpack 1.3.x 起，`fnpack build` 默认要求开发者证书签名，缺少证书会直接失败。在飞牛开发者平台用 `developer.csr` 申请并下载证书后，把 `fnpack`、私钥和证书统一放到 `fnos/` 目录：
 
 ```
-developer.key
-developer.crt
+fnos/fnpack
+fnos/developer.key
+fnos/developer.crt
 ```
 
-构建机器导入一次即可：
+构建机器导入一次即可（在 `fnos/` 目录执行）：
 
 ```bash
-fnpack cert import -key ./developer.key -crt ./developer.crt
-fnpack cert status    # 确认 Key / Cert 都不再显示 missing
+cd fnos
+./fnpack cert import -key ./developer.key -crt ./developer.crt
+./fnpack cert status    # 确认 Key / Cert 都不再显示 missing
 ```
 
-`./fnos/build.sh --pack` 在检测到这两个文件后会自动执行上述导入再调用 `fnpack build`，生成的 `.fpk` 自动带开发者签名；未安装 fnpack 时走内置打包器，产物**不带签名**。GitHub Actions 当前未安装 fnpack，使用内置打包器出包，无需证书。
+`./fnos/build.sh --pack` 会优先使用 `fnos/fnpack`（其次 PATH 中的 `fnpack`），在检测到 `fnos/developer.key` 与 `fnos/developer.crt` 后自动执行上述导入再打包，生成的 `.fpk` 自动带开发者签名；找不到 fnpack 时走内置打包器，产物**不带签名**。fnpack 1.3.x 默认只输出 `<appname>.fpk`，脚本会自动改名为历史统一格式 `moyue_<version>_<platform>.fpk`（如 `moyue_1.0.5_arm.fpk`）。GitHub Actions 当前未安装 fnpack，使用内置打包器出包，无需证书。
 
 > 私钥与证书仅保存在本地，已加入 `.gitignore`，切勿提交到仓库或 CI 缓存。
 

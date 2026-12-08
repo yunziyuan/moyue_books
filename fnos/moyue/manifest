@@ -33,4 +33,4 @@ ctl_stop              = true
 desktop_uidir         = ui
 desktop_applaunchname = moyue.Application
 # 更新日志（升级时同步更新，应用中心展示）
-changelog             = 1.0.5: 1. 优化阅读页面的排版与交互体验 2. 新增deepseek和讯飞TTS引擎 3. 新增有声书字幕功能 4. 新增书籍多选删除功能 5. 修复若干已知问题
+changelog             = 1.0.5: 1. 优化阅读页面的排版与交互体验 2. 新增deepseek和讯飞TTS引擎 3. 新增有声书字幕功能 4. 新增书籍多选删除功能 5. 新增字体设置功能 6. 修复若干已知问题

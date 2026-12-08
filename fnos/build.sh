@@ -10,10 +10,11 @@
 #   ./fnos/build.sh --skip-web     # 跳过前端构建（沿用已有 frontend/dist）
 #
 # 签名说明：
-#   fnpack 1.3.x 的 build 默认要求开发者证书。若在仓库根目录放置
-#   developer.key / developer.crt，--pack 时会自动执行
-#   fnpack cert import -key ./developer.key -crt ./developer.crt 后再打包，
-#   生成的 .fpk 自动带开发者签名；内置打包器产物不带签名。
+#   fnpack 1.3.x 的 build 默认要求开发者证书。fnpack 与证书统一放在 fnos/ 目录：
+#   fnos/fnpack、fnos/developer.key、fnos/developer.crt（fnpack 也可在 PATH 中）。
+#   --pack 时自动执行 fnpack cert import -key ./developer.key -crt ./developer.crt
+#   后再打包，生成的 .fpk 自动带开发者签名；内置打包器产物不带签名。
+#   fnpack 默认输出 <appname>.fpk，脚本会统一改名为 <appname>_<version>_<platform>.fpk。
 #
 # 产物目录: fnos/moyue/
 #   app/bin/moyue        Go 单二进制（前端已内嵌，含 HTTP + Unix Socket 网关）
@@ -29,8 +30,18 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_DIR="$ROOT/fnos/moyue"
+FNOS_DIR="$ROOT/fnos"
+APP_DIR="$FNOS_DIR/moyue"
 PACK_DIR="$APP_DIR/app"
+
+# fnpack 优先取 fnos/fnpack，其次从 PATH 查找
+if [ -x "$FNOS_DIR/fnpack" ]; then
+  FNPACK="$FNOS_DIR/fnpack"
+elif command -v fnpack >/dev/null 2>&1; then
+  FNPACK="$(command -v fnpack)"
+else
+  FNPACK=""
+fi
 
 # 网关前缀（需与 app/ui/config 的 gatewayPrefix 一致）
 GATEWAY_PREFIX="/app/moyue"
@@ -45,7 +56,7 @@ for a in "$@"; do
     armv7|armhf) ARCH_IN="armv7" ;;
     --pack) DO_PACK=1 ;;
     --skip-web) SKIP_WEB=1 ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "未知参数: $a（支持 amd64 / arm64 / armv7 / --pack / --skip-web）" >&2; exit 1 ;;
   esac
 done
@@ -176,21 +187,34 @@ pack_fpk() {
 }
 
 if [ "$DO_PACK" = 1 ]; then
-  if command -v fnpack >/dev/null 2>&1; then
-    info "使用官方 fnpack 打包 ..."
-    # fnpack 1.3.x 的 build 默认要求开发者证书；仓库根目录有证书时自动导入
-    if [ -f "$ROOT/developer.key" ] && [ -f "$ROOT/developer.crt" ]; then
+  if [ -n "$FNPACK" ]; then
+    info "使用官方 fnpack 打包 ($FNPACK) ..."
+    # fnpack 1.3.x 的 build 默认要求开发者证书；fnos/ 目录有证书时自动导入
+    if [ -f "$FNOS_DIR/developer.key" ] && [ -f "$FNOS_DIR/developer.crt" ]; then
       info "导入 fnpack 开发者证书 ..."
-      (cd "$ROOT" && fnpack cert import -key ./developer.key -crt ./developer.crt) \
+      (cd "$FNOS_DIR" && "$FNPACK" cert import -key ./developer.key -crt ./developer.crt) \
         && ok "证书已导入" \
         || warn "证书导入失败，fnpack build 可能因缺少签名证书而失败"
     else
-      warn "未检测到仓库根目录的 developer.key / developer.crt"
-      warn "若使用 fnpack 1.3.x，请先执行: fnpack cert import -key ./developer.key -crt ./developer.crt"
+      warn "未检测到 fnos/developer.key 与 fnos/developer.crt"
+      warn "若使用 fnpack 1.3.x，请在 fnos/ 目录执行: ./fnpack cert import -key ./developer.key -crt ./developer.crt"
     fi
-    (cd "$APP_DIR" && fnpack build) && ok "fnpack 打包完成"
+    if (cd "$APP_DIR" && "$FNPACK" build); then
+      ok "fnpack 打包完成"
+      # fnpack 1.3.x 输出 <appname>.fpk，统一改名为历史格式 <appname>_<version>_<platform>.fpk
+      local_name="$(manifest_val appname)"
+      local_version="$(manifest_val version)"
+      local_platform="$(manifest_val platform)"
+      if [ -n "$local_name" ] && [ -n "$local_version" ] && [ -f "$APP_DIR/${local_name}.fpk" ]; then
+        local_target="${local_name}_${local_version}_${local_platform:-x86}.fpk"
+        mv -f "$APP_DIR/${local_name}.fpk" "$APP_DIR/$local_target"
+        ok "已统一包名: $local_target"
+      fi
+    else
+      warn "fnpack 打包失败，未生成 .fpk"
+    fi
   else
-    warn "未检测到 fnpack，改用内置打包器生成 .fpk（不含开发者签名）"
+    warn "未检测到 fnpack（可放在 fnos/fnpack 或加入 PATH），改用内置打包器生成 .fpk（不含开发者签名）"
     pack_fpk
   fi
 fi
@@ -199,7 +223,7 @@ echo
 info "============================================================"
 info "  fnOS 应用目录就绪: fnos/moyue"
 info "  生成 .fpk: ./fnos/build.sh ${ARCH_IN} --pack （或用官方 fnpack build -d fnos/moyue）"
-info "  签名: 仓库根目录放 developer.key/developer.crt，--pack 时自动导入 fnpack 证书"
+info "  签名: fnos/ 目录放 fnpack + developer.key/developer.crt，--pack 时自动导入证书"
 info "  然后在飞牛 fnOS 应用中心手动安装生成的 .fpk"
 info "  默认端口: 18080（网关入口 /app/moyue，也可直接用 IP:18080 访问）"
 info "============================================================"

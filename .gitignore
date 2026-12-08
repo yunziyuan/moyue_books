@@ -38,3 +38,5 @@ mise.toml
 developer.key
 developer.csr
 developer.crt
+# fnpack 工具二进制（本地放在 fnos/fnpack，不入库）
+fnos/fnpack
