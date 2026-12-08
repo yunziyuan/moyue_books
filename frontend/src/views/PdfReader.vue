@@ -232,10 +232,14 @@
             <div class="setting-value">{{ pageMargin }}px</div>
             <h4>字体</h4>
             <el-select v-model="fontFamily" style="width: 100%">
-              <el-option label="系统默认" value="system-ui, -apple-system, sans-serif" />
-              <el-option label="宋体" value="SimSun, serif" />
-              <el-option label="黑体" value="SimHei, sans-serif" />
-              <el-option label="楷体" value="KaiTi, serif" />
+              <el-option
+                v-for="f in READER_FONT_OPTIONS"
+                :key="f.value"
+                :label="f.label"
+                :value="f.value"
+              >
+                <span :style="{ fontFamily: f.value }">{{ f.label }}</span>
+              </el-option>
             </el-select>
           </template>
         </div>
@@ -293,7 +297,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { bookApi } from '@/api/book'
 import { reviewApi } from '@/api/review'
 import { wsApiBase } from '@/config'
-import { loadReaderPrefs, saveReaderPrefs } from '@/utils/readerPrefs'
+import { loadReaderPrefs, saveReaderPrefs, READER_FONT_OPTIONS } from '@/utils/readerPrefs'
 import { markdownToText } from '@/utils/markdown'
 import { copyText } from '@/utils/clipboard'
 import { notifyProgressUpdate } from '@/utils/progressSync'

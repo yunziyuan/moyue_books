@@ -141,7 +141,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { RefreshLeft } from '@element-plus/icons-vue'
-import { loadReaderPrefs, saveReaderPrefs, resetReaderPrefs } from '@/utils/readerPrefs'
+import { loadReaderPrefs, saveReaderPrefs, resetReaderPrefs, READER_FONT_OPTIONS } from '@/utils/readerPrefs'
 import {
   shelfMode as sharedShelfMode,
   ensureShelfModeLoaded,
@@ -214,14 +214,7 @@ const themeList = [
   }
 ]
 
-const fontOptions = [
-  { label: '系统默认', value: 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif' },
-  { label: '宋体', value: '"Songti SC", "SimSun", serif' },
-  { label: '黑体', value: '"Heiti SC", "SimHei", sans-serif' },
-  { label: '楷体', value: '"Kaiti SC", "KaiTi", serif' },
-  { label: '仿宋', value: '"FangSong", "FangSong SC", serif' },
-  { label: '等线', value: '"DengXian", "Microsoft YaHei", sans-serif' }
-]
+const fontOptions = READER_FONT_OPTIONS
 
 const setPref = (key, value) => {
   prefs.value = { ...prefs.value, [key]: value }

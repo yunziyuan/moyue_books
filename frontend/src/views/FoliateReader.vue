@@ -137,7 +137,9 @@
                   :key="f.value"
                   :label="f.label"
                   :value="f.value"
-                />
+                >
+                  <span :style="{ fontFamily: f.value }">{{ f.label }}</span>
+                </el-option>
               </el-select>
             </div>
             <div class="fr-setting-row">
@@ -456,7 +458,7 @@ import { notifyProgressUpdate } from '@/utils/progressSync'
 import { createProgressWriter } from '@/utils/progressWriter'
 import { getToken } from '@/api/auth'
 import { staticBase, API_BASE } from '@/config'
-import { loadReaderPrefs, saveReaderPrefs } from '@/utils/readerPrefs'
+import { loadReaderPrefs, saveReaderPrefs, READER_FONT_OPTIONS, DEFAULT_FONT_FAMILY } from '@/utils/readerPrefs'
 import { useIsMobile } from '@/utils/useDevice'
 import { useTtsPlayer, splitSentences, normTtsText } from '@/utils/ttsPlayer'
 import { nativeFetch } from '@/utils/nativeHttp'
@@ -632,24 +634,8 @@ const THEMES = {
 }
 const themeKeys = Object.keys(THEMES)
 
-// 字体选项：与设置页 settings/ReadingPrefs.vue 的 fontOptions 完全一致（值为 CSS font-family）
-const fontOptions = [
-  { label: '系统默认', value: 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif' },
-  { label: '宋体', value: '"Songti SC", "SimSun", serif' },
-  { label: '黑体', value: '"Heiti SC", "SimHei", sans-serif' },
-  { label: '楷体', value: '"Kaiti SC", "KaiTi", serif' },
-  { label: '仿宋', value: '"FangSong", "FangSong SC", serif' },
-  { label: '等线', value: '"DengXian", "Microsoft YaHei", sans-serif' }
-]
-const DEFAULT_FONT = fontOptions[0].value
-// 旧版 foliFont 键名 → 新版 CSS font-family（一次性迁移用）
-const LEGACY_FONT_MAP = {
-  system: DEFAULT_FONT,
-  song: '"Songti SC", "SimSun", serif',
-  hei: '"Heiti SC", "SimHei", sans-serif',
-  kai: '"Kaiti SC", "KaiTi", serif',
-  serif: 'Georgia, "Times New Roman", "Noto Serif SC", serif'
-}
+// 字体选项统一来自 readerPrefs，保证设置页 / EPUB / PDF 三处完全一致
+const fontOptions = READER_FONT_OPTIONS
 
 // ============ 偏好（与设置页共用同一份 readerPrefs）============
 // 主题/字体/字号/行距统一使用共享键 theme / fontFamily / fontSize / lineHeight，
@@ -663,7 +649,7 @@ if (initTheme === 'black') initTheme = 'pitch'
 if (!THEMES[initTheme]) initTheme = 'light'
 const theme = ref(initTheme)
 // 字体：优先共享键 fontFamily，回退旧键 foliFont
-const fontFamily = ref(stored.fontFamily || LEGACY_FONT_MAP[stored.foliFont] || DEFAULT_FONT)
+const fontFamily = ref(stored.fontFamily || DEFAULT_FONT_FAMILY)
 const isMobile = useIsMobile()
 // 一次性迁移：旧版默认/缓存的 foliFlow='paginated' 会导致滚动无法翻章（只能左右翻页），
 // 统一迁移为 scrolled；用户后续手动切换的偏好会被尊重。
@@ -727,7 +713,7 @@ function withToken(url) {
 // ============ 样式注入 ============
 function buildCSS() {
   const t = THEMES[theme.value] || THEMES.light
-  const ff = fontFamily.value || DEFAULT_FONT
+  const ff = fontFamily.value || DEFAULT_FONT_FAMILY
   // 文字到纸张边缘的留白：移动端 5px（贴近屏幕边缘、内容更宽），桌面 48~96px（随视口宽度增长）
   const sidePad = isMobile.value ? '8px' : 'max(48px, 5vw)'
   return `
