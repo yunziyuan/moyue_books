@@ -1,5 +1,10 @@
 <template>
-  <div class="book-card cardIn" :style="{ '--i': index }" @click="onClick">
+  <div
+    class="book-card cardIn"
+    :class="{ 'is-selected': selectable && selected }"
+    :style="{ '--i': index }"
+    @click="onClick"
+  >
     <div class="book-cover-wrapper">
       <img
         v-if="book.cover_path"
@@ -23,7 +28,7 @@
           :color="progressColor"
         />
       </div>
-      <div v-if="$slots.actions" class="book-actions" @click.stop>
+      <div v-if="$slots.actions && !selectable" class="book-actions" @click.stop>
         <slot name="actions" />
       </div>
     </div>
@@ -37,6 +42,10 @@
         </span>
       </div>
     </div>
+
+    <div v-if="selectable" class="book-select-mask" @click.stop="emit('select', props.book)">
+      <el-icon v-if="selected" class="book-select-check"><Check /></el-icon>
+    </div>
   </div>
 </template>
 
@@ -48,12 +57,14 @@ const props = defineProps({
   book: { type: Object, required: true },
   showMeta: { type: Boolean, default: false },
   index: { type: Number, default: 0 },
+  selectable: { type: Boolean, default: false },
+  selected: { type: Boolean, default: false },
   progressColor: {
     type: String,
     default: 'var(--app-primary)'
   }
 })
-const emit = defineEmits(['click'])
+const emit = defineEmits(['click', 'select'])
 
 const cover = computed(() => bookApi.coverUrl(props.book.id))
 
@@ -82,7 +93,13 @@ const formatDate = (dateStr) => {
 }
 
 const onCoverError = (e) => { e.target.style.visibility = 'hidden' }
-const onClick = () => emit('click', props.book)
+const onClick = () => {
+  if (props.selectable) {
+    emit('select', props.book)
+    return
+  }
+  emit('click', props.book)
+}
 </script>
 
 <style scoped>
@@ -309,5 +326,38 @@ const onClick = () => emit('click', props.book)
 }
 .book-actions :deep(.remove-btn:hover) {
   box-shadow: 0 4px 14px rgba(244, 63, 94, 0.45);
+}
+
+/* 多选模式：半透明遮罩覆盖整张卡片，点击任意位置只切换选中 */
+.book-select-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.2);
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+.book-card:hover .book-select-mask {
+  background: rgba(15, 23, 42, 0.28);
+}
+.book-card.is-selected .book-select-mask,
+.book-card.is-selected:hover .book-select-mask {
+  background: color-mix(in srgb, var(--app-primary) 26%, rgba(15, 23, 42, 0.16));
+}
+.book-select-check {
+  font-size: 72px;
+  color: #fff;
+  filter: drop-shadow(0 4px 14px rgba(15, 23, 42, 0.55));
+  animation: checkPop 0.18s ease-out;
+}
+@keyframes checkPop {
+  from { opacity: 0; transform: scale(0.6); }
+  to { opacity: 1; transform: scale(1); }
+}
+.book-card.is-selected {
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--app-primary) 30%, transparent);
 }
 </style>

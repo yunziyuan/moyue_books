@@ -203,16 +203,38 @@
       <div class="section-head">
         <span class="section-bar"></span>
         <h3 class="section-title">图书 · {{ bookTotal }}</h3>
-        <el-button
-          v-if="isSelectedShelf"
-          size="small"
-          type="primary"
-          plain
-          class="shelf-manage-btn"
-          @click="openShelfBooks"
-        >
-          <el-icon><Collection /></el-icon> 批量加入书架
-        </el-button>
+        <div class="section-actions">
+          <el-button
+            size="small"
+            class="batch-select-btn"
+            :type="selectionMode ? 'primary' : 'default'"
+            plain
+            @click="toggleSelectionMode"
+          >
+            <el-icon><Select /></el-icon> {{ selectionMode ? '退出多选' : '多选' }}
+          </el-button>
+          <el-button
+            v-if="isSelectedShelf"
+            size="small"
+            type="primary"
+            plain
+            class="shelf-manage-btn"
+            @click="openShelfBooks"
+          >
+            <el-icon><Collection /></el-icon> 批量加入书架
+          </el-button>
+        </div>
+      </div>
+
+      <div v-if="selectionMode && selectedBookIds.length" class="cat-selection-bar">
+        <span class="cat-selection-count">已选择 <b>{{ selectedBookIds.length }}</b> 本图书（可跨页）</span>
+        <div class="cat-selection-actions">
+          <el-button size="small" @click="selectCurrentBookPage">全选本页</el-button>
+          <el-button size="small" @click="clearSelection">取消选择</el-button>
+          <el-button size="small" type="danger" :loading="batchDeleting" @click="deleteSelectedBooks">
+            <el-icon><Delete /></el-icon> 批量删除
+          </el-button>
+        </div>
       </div>
 
       <!-- 网格视图 -->
@@ -226,7 +248,10 @@
             :book="book"
             :index="index"
             :progress-color="'linear-gradient(90deg,#f59e0b,#f97316)'"
+            :selectable="selectionMode"
+            :selected="selectedBookIds.includes(book.id)"
             @click="goToDetail(book.id)"
+            @select="toggleBookSelection(book.id, !selectedBookIds.includes(book.id))"
           >
             <template #actions>
               <el-button size="small" circle class="action-btn remove-btn" @click="removeBookFromCategory(book)">
@@ -264,15 +289,22 @@
           v-for="book in displayBooks"
           :key="book.id"
           class="book-list-row"
-          @click="goToDetail(book.id)"
+          :class="{ 'is-selected': selectionMode && selectedBookIds.includes(book.id) }"
+          @click="onBookRowClick(book)"
         >
+          <div v-if="selectionMode" class="bl-select" @click.stop>
+            <el-checkbox
+              :model-value="selectedBookIds.includes(book.id)"
+              @change="(val) => toggleBookSelection(book.id, val)"
+            />
+          </div>
           <img v-if="book.cover_path" :src="bookApi.coverUrl(book.id)" class="bl-cover" alt="" loading="lazy" @error="onCoverError" />
           <div v-else class="bl-cover bl-cover-ph"><el-icon><Reading /></el-icon></div>
           <div class="bl-info">
             <div class="bl-title" :title="book.title">{{ book.title }}</div>
             <div class="bl-author">{{ formatAuthors(book.authors) }}</div>
           </div>
-          <div class="bl-actions" @click.stop>
+          <div v-if="!selectionMode" class="bl-actions" @click.stop>
             <el-button
               v-if="isReadable(book)"
               type="primary"
@@ -380,20 +412,34 @@
     <!-- 删除 -->
     <BaseDialog v-model="deleteVisible" title="删除分类" icon="Delete" width="520px">
       <p class="delete-tip">
-        分类「<b>{{ deleteForm.name }}</b>」下共有 <b>{{ deleteForm.count }}</b> 本图书，删除后无法恢复。
+        分类「<b>{{ deleteForm.name }}</b>」下共有 <b>{{ deleteForm.count }}</b> 本图书，请选择图书的处理方式。
       </p>
 
       <div v-if="deleteForm.count > 0" class="delete-options">
         <div
-          class="delete-option"
-          :class="{ active: deleteForm.moveTo === '' }"
-          @click="deleteForm.moveTo = ''"
+          class="delete-option danger"
+          :class="{ active: deleteForm.deleteBooks }"
+          @click="deleteForm.deleteBooks = true"
         >
           <div class="do-radio">
-            <el-icon v-if="deleteForm.moveTo === ''"><Check /></el-icon>
+            <el-icon v-if="deleteForm.deleteBooks"><Check /></el-icon>
           </div>
           <div class="do-body">
-            <div class="do-title">移除分类</div>
+            <div class="do-title">删除分类及图书</div>
+            <div class="do-desc">同时删除该分类下的 {{ deleteForm.count }} 本图书，删除后无法恢复</div>
+          </div>
+        </div>
+
+        <div
+          class="delete-option"
+          :class="{ active: !deleteForm.deleteBooks && deleteForm.moveTo === '' }"
+          @click="selectKeepBooks('')"
+        >
+          <div class="do-radio">
+            <el-icon v-if="!deleteForm.deleteBooks && deleteForm.moveTo === ''"><Check /></el-icon>
+          </div>
+          <div class="do-body">
+            <div class="do-title">仅移除分类</div>
             <div class="do-desc">图书保留但变为未分类</div>
           </div>
         </div>
@@ -401,11 +447,11 @@
         <div
           v-if="moveTargets.length"
           class="delete-option"
-          :class="{ active: deleteForm.moveTo !== '' }"
-          @click="deleteForm.moveTo = moveTargets.includes(deleteForm.moveTo) ? deleteForm.moveTo : moveTargets[0]"
+          :class="{ active: !deleteForm.deleteBooks && deleteForm.moveTo !== '' }"
+          @click="selectKeepBooks(moveTargets.includes(deleteForm.moveTo) ? deleteForm.moveTo : moveTargets[0])"
         >
           <div class="do-radio">
-            <el-icon v-if="deleteForm.moveTo !== ''"><Check /></el-icon>
+            <el-icon v-if="!deleteForm.deleteBooks && deleteForm.moveTo !== ''"><Check /></el-icon>
           </div>
           <div class="do-body">
             <div class="do-title">移动到其他分类</div>
@@ -420,7 +466,10 @@
           </div>
         </div>
 
-        <div v-if="deleteForm.moveTo !== '' && moveTargets.length" class="delete-target-wrap">
+        <div
+          v-if="!deleteForm.deleteBooks && deleteForm.moveTo !== '' && moveTargets.length"
+          class="delete-target-wrap"
+        >
           <span class="dt-label">目标分类</span>
           <el-select v-model="deleteForm.moveTo" placeholder="请选择目标分类" class="dt-select">
             <el-option v-for="t in moveTargets" :key="t" :label="t" :value="t" />
@@ -430,7 +479,7 @@
 
       <template #footer>
         <el-button @click="deleteVisible = false">取消</el-button>
-        <el-button type="danger" :loading="saving" @click="submitDelete">删除分类</el-button>
+        <el-button type="danger" :loading="saving" @click="submitDelete">确定删除</el-button>
       </template>
     </BaseDialog>
 
@@ -693,6 +742,29 @@ const catBooksLoading = ref(false)
 const displayBooks = computed(() => nodeBooks.value)
 const bookTotal = ref(0)
 
+// 图书多选批量删除：与书架共用 BookCard 的遮罩交互
+const selectionMode = ref(false)
+const selectedBookIds = ref([])
+const batchDeleting = ref(false)
+
+const clearSelection = () => { selectedBookIds.value = [] }
+const toggleSelectionMode = () => {
+  selectionMode.value = !selectionMode.value
+  clearSelection()
+}
+const toggleBookSelection = (id, checked) => {
+  if (checked) {
+    if (!selectedBookIds.value.includes(id)) selectedBookIds.value.push(id)
+  } else {
+    selectedBookIds.value = selectedBookIds.value.filter((x) => x !== id)
+  }
+}
+const selectCurrentBookPage = () => {
+  displayBooks.value.forEach((b) => {
+    if (!selectedBookIds.value.includes(b.id)) selectedBookIds.value.push(b.id)
+  })
+}
+
 // 收集某节点自身及其所有子孙分类名（用于递归拉取图书）
 const collectCategoryNames = (node, acc = []) => {
   if (node.realCategory) acc.push(node.realCategory)
@@ -742,7 +814,10 @@ const loadMoreBooks = async () => {
   }
 }
 
-watch(currentNode, (n) => loadNodeBooks(n, { resetPage: true }), { immediate: true })
+watch(currentNode, (n) => {
+  clearSelection() // 切换分类是新的选择范围，分页则保留跨页选择
+  loadNodeBooks(n, { resetPage: true })
+}, { immediate: true })
 
 const router = useRouter()
 
@@ -766,6 +841,40 @@ const formatAuthors = (authors) => {
 const goToDetail = (id) => router.push(`/book/${id}`)
 const goRead = (id) => router.push(`/reader/${id}`)
 
+// 列表视图：多选模式下点击整行只切换选中
+const onBookRowClick = (book) => {
+  if (!selectionMode.value) {
+    goToDetail(book.id)
+    return
+  }
+  toggleBookSelection(book.id, !selectedBookIds.value.includes(book.id))
+}
+
+// 批量删除当前选中的图书（真正删除书籍，不是仅移出分类）
+const deleteSelectedBooks = async () => {
+  if (!selectedBookIds.value.length) return ElMessage.warning('请先选择要删除的图书')
+  const ids = [...selectedBookIds.value]
+  try {
+    await ElMessageBox.confirm(
+      `确定要删除选中的 ${ids.length} 本图书吗？删除后不可恢复。`,
+      '批量删除图书',
+      { type: 'warning', confirmButtonText: '确定删除', cancelButtonText: '取消' }
+    )
+    batchDeleting.value = true
+    const { data } = await bookApi.deleteBooks(ids)
+    ElMessage.success(`已删除 ${data?.deleted ?? ids.length} 本图书`)
+    const activeCategory = currentNode.value?.realCategory
+    clearSelection()
+    await loadCategories()
+    if (activeCategory) focusCategoryByName(activeCategory)
+    await refreshCurrentBooks()
+  } catch (e) {
+    if (e !== 'cancel') ElMessage.error('批量删除失败')
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
 // 从当前节点移除某本书
 const removeBookFromCategory = async (book) => {
   const node = currentNode.value
@@ -786,6 +895,7 @@ const removeBookFromCategory = async (book) => {
       ElMessage.success('已移出分类')
     }
     nodeBooks.value = nodeBooks.value.filter((b) => b.id !== book.id)
+    selectedBookIds.value = selectedBookIds.value.filter((x) => x !== book.id)
     node.count = Math.max(0, node.count - 1)
     bookTotal.value = Math.max(0, bookTotal.value - 1)
   } catch (e) {
@@ -923,24 +1033,30 @@ const submitRename = async () => {
 
 // 删除分类
 const deleteVisible = ref(false)
-const deleteForm = ref({ name: '', count: 0, moveTo: '' })
+const deleteForm = ref({ name: '', count: 0, moveTo: '', deleteBooks: true })
 
 const moveTargets = computed(() =>
   rawCategories.value.map((c) => c.category).filter((c) => c !== deleteForm.value.name)
 )
 
 const openDelete = (cat) => {
-  deleteForm.value = { name: cat.category, count: cat.count, moveTo: '' }
+  deleteForm.value = { name: cat.category, count: cat.count, moveTo: '', deleteBooks: true }
   deleteVisible.value = true
+}
+
+const selectKeepBooks = (target) => {
+  deleteForm.value.deleteBooks = false
+  deleteForm.value.moveTo = target
 }
 
 const submitDelete = async () => {
   saving.value = true
   try {
-    await bookApi.deleteCategory(deleteForm.value.name, deleteForm.value.moveTo)
-    ElMessage.success('分类已删除')
+    await bookApi.deleteCategory(deleteForm.value.name, deleteForm.value.moveTo, deleteForm.value.deleteBooks)
+    ElMessage.success(deleteForm.value.deleteBooks ? '分类及图书已删除' : '分类已删除')
     deleteVisible.value = false
-    loadCategories()
+    await loadCategories()
+    refreshCurrentBooks()
   } catch (e) {
     ElMessage.error('删除分类失败')
   } finally {
@@ -1615,6 +1731,17 @@ onMounted(() => {
   box-shadow: 0 14px 34px rgba(245, 158, 11, 0.18);
   border-color: color-mix(in srgb, #f59e0b 40%, transparent);
 }
+.book-list-row.is-selected {
+  background: color-mix(in srgb, #f59e0b 6%, #fff);
+  border-color: color-mix(in srgb, #f59e0b 55%, transparent);
+  box-shadow: 0 10px 28px rgba(245, 158, 11, 0.18);
+}
+.bl-select {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding-left: 2px;
+}
 .bl-cover {
   flex-shrink: 0;
   width: 44px;
@@ -1671,8 +1798,47 @@ onMounted(() => {
   gap: 10px;
   margin: 22px 0 16px;
 }
-.shelf-manage-btn {
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-left: auto;
+}
+.batch-select-btn.el-button {
+  border-color: color-mix(in srgb, #f59e0b 35%, transparent);
+  color: #d97706;
+  background: rgba(255, 255, 255, 0.8);
+}
+.batch-select-btn.el-button:hover {
+  border-color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 8%, #fff);
+}
+.cat-selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  margin: -4px 0 16px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, color-mix(in srgb, #f59e0b 12%, #fff), #fff);
+  border: 1px solid color-mix(in srgb, #f59e0b 30%, transparent);
+  box-shadow: 0 6px 20px rgba(245, 158, 11, 0.1);
+}
+.cat-selection-count {
+  font-size: 13px;
+  color: #475569;
+}
+.cat-selection-count b {
+  color: #d97706;
+  font-size: 15px;
+}
+.cat-selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .section-bar {
   width: 4px;
@@ -1841,6 +2007,18 @@ onMounted(() => {
   background: color-mix(in srgb, var(--app-primary) 6%, transparent);
   border-color: color-mix(in srgb, var(--app-primary) 50%, transparent);
   box-shadow: 0 6px 18px color-mix(in srgb, var(--app-primary) 12%, transparent);
+}
+.delete-option.danger.active {
+  background: #fef2f2;
+  border-color: #f87171;
+  box-shadow: 0 6px 18px rgba(239, 68, 68, 0.14);
+}
+.delete-option.danger.active .do-radio {
+  background: #ef4444;
+  border-color: #ef4444;
+}
+.delete-option.danger .do-title {
+  color: #b91c1c;
 }
 .delete-option.disabled {
   opacity: 0.55;

@@ -270,6 +270,29 @@ func ListCategories(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": results})
 }
 
+// purgeBooks 清理图书文件/封面/分享并软删除图书记录，返回实际删除数量。
+// 媒体库图书的 FilePath 指向用户原始文件，绝不删除源文件；仅清理本地封面缩略图。
+func purgeBooks(books []models.Book) (int64, error) {
+	var deleted int64
+	for _, book := range books {
+		if book.LibraryID == nil && book.FilePath != "" {
+			os.Remove(utils.ResolvePath(book.FilePath))
+		}
+		if book.CoverPath != "" {
+			os.Remove(utils.ResolvePath(book.CoverPath))
+		}
+		if err := config.DB.Where("book_id = ?", book.ID).Delete(&models.BookShare{}).Error; err != nil {
+			return deleted, err
+		}
+		res := config.DB.Delete(&book)
+		if res.Error != nil {
+			return deleted, res.Error
+		}
+		deleted += res.RowsAffected
+	}
+	return deleted, nil
+}
+
 // DeleteBook 删除图书
 func DeleteBook(c *gin.Context) {
 	id := c.Param("id")
@@ -280,20 +303,43 @@ func DeleteBook(c *gin.Context) {
 		return
 	}
 
-	// 删除文件
-	// 媒体库图书的 FilePath 指向用户原始文件，绝不删除源文件；仅清理本地封面缩略图。
-	if book.LibraryID == nil && book.FilePath != "" {
-		os.Remove(utils.ResolvePath(book.FilePath))
+	if _, err := purgeBooks([]models.Book{book}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
-	if book.CoverPath != "" {
-		os.Remove(utils.ResolvePath(book.CoverPath))
-	}
-
-	// 清理该书的所有分享记录
-	config.DB.Where("book_id = ?", book.ID).Delete(&models.BookShare{})
-
-	config.DB.Delete(&book)
 	c.JSON(http.StatusOK, gin.H{"message": "deleted"})
+}
+
+// DeleteBooks 批量删除图书（按 user_id 限定，避免越权删除其他用户的图书）
+func DeleteBooks(c *gin.Context) {
+	var input struct {
+		BookIDs []uint `json:"book_ids"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if len(input.BookIDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "book_ids 不能为空"})
+		return
+	}
+
+	uid := middleware.CurrentUserID(c)
+	var books []models.Book
+	if err := config.DB.Where("user_id = ? AND id IN ?", uid, input.BookIDs).Find(&books).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	deleted, err := purgeBooks(books)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message": "deleted",
+		"deleted": deleted,
+		"failed":  int64(len(books)) - deleted,
+	})
 }
 
 // UpdateProgress 更新阅读进度

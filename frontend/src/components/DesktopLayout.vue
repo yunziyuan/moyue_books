@@ -49,7 +49,7 @@
 
       <!-- 用户信息（桌面端） -->
       <div class="user-section">
-        <el-dropdown trigger="click" popper-class="user-popper" @command="handleUserCommand">
+        <el-dropdown style="display: flow;" trigger="click" popper-class="user-popper" @command="handleUserCommand">
           <div class="user-card">
             <div class="user-avatar">{{ avatarText }}</div>
             <div class="user-info">

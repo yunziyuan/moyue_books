@@ -137,8 +137,10 @@ func registerAPI(r *gin.Engine, prefix string) {
 				books.GET("/:id", handlers.GetBook)
 				// 书架使用习惯：批量加入 / 移出书架（静态路由需注册在 /:id 之前）
 				books.PUT("/shelf", handlers.SetBooksShelf)
+				books.DELETE("/batch", handlers.DeleteBooks)
 				books.PUT("/:id", handlers.UpdateBook)
 				books.DELETE("/:id", handlers.DeleteBook)
+
 				books.GET("/:id/file", handlers.ServeBookFile)
 				books.GET("/:id/cover", handlers.GetBookCover)
 				books.POST("/:id/cover", handlers.UploadCover)

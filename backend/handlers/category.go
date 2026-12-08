@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"my-books/backend/config"
@@ -120,7 +121,7 @@ func RenameCategory(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "renamed", "affected": res.RowsAffected})
 }
 
-// DeleteCategory 删除分类（支持将图书移动到其他分类）
+// DeleteCategory 删除分类：默认仅解除图书的分类关联，可通过 delete_books=true 同时删除该分类下的图书
 func DeleteCategory(c *gin.Context) {
 	name := c.Param("name")
 	if name == "" {
@@ -128,30 +129,53 @@ func DeleteCategory(c *gin.Context) {
 		return
 	}
 	moveTo := strings.TrimSpace(c.Query("move_to"))
+	deleteBooks, _ := strconv.ParseBool(c.Query("delete_books"))
 
+	uid := middleware.CurrentUserID(c)
 	target := ""
 	if moveTo != "" && moveTo != name {
 		target = moveTo
 	}
 
-	res := config.DB.Model(&models.Book{}).
-		Where("user_id = ? AND category = ?", middleware.CurrentUserID(c), name).
-		Update("category", target)
-	if res.Error != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": res.Error.Error()})
-		return
+	var affected int64
+	if deleteBooks {
+		// 删除分类时同时删除其下的图书：只处理直接属于该分类的图书，按 user_id 限定避免越权
+		var books []models.Book
+		if err := config.DB.Where("user_id = ? AND category = ?", uid, name).Find(&books).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		deleted, err := purgeBooks(books)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		affected = deleted
+	} else {
+		res := config.DB.Model(&models.Book{}).
+			Where("user_id = ? AND category = ?", uid, name).
+			Update("category", target)
+		if res.Error != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": res.Error.Error()})
+			return
+		}
+		affected = res.RowsAffected
 	}
 
 	// 将子分类的父级指向 moveTo（为空则提升为顶层），避免产生孤儿分类
 	config.DB.Model(&models.Category{}).
-		Where("user_id = ? AND parent = ?", middleware.CurrentUserID(c), name).
+		Where("user_id = ? AND parent = ?", uid, name).
 		Update("parent", target)
 
 	// 同步删除分类表记录（空分类）
-	config.DB.Where("user_id = ? AND name = ?", middleware.CurrentUserID(c), name).
+	config.DB.Where("user_id = ? AND name = ?", uid, name).
 		Delete(&models.Category{})
 
-	c.JSON(http.StatusOK, gin.H{"message": "deleted", "affected": res.RowsAffected})
+	c.JSON(http.StatusOK, gin.H{
+		"message":       "deleted",
+		"affected":      affected,
+		"deleted_books": deleteBooks,
+	})
 }
 
 // AddBooksToCategory 向已有分类追加图书（分类不存在则自动创建，支持空分类）

@@ -56,10 +56,13 @@ export const bookApi = {
     return axios.put(`${API_BASE}/categories/rename`, { old_name: oldName, new_name: newName })
   },
 
-  // 删除分类（可选将图书移动到其他分类）
-  deleteCategory(name, moveTo = '') {
+  // 删除分类（可选将图书移动到其他分类；deleteBooks=true 时同时删除该分类下的图书）
+  deleteCategory(name, moveTo = '', deleteBooks = false) {
     return axios.delete(`${API_BASE}/categories/${encodeURIComponent(name)}`, {
-      params: moveTo ? { move_to: moveTo } : {}
+      params: {
+        ...(moveTo ? { move_to: moveTo } : {}),
+        ...(deleteBooks ? { delete_books: 'true' } : {})
+      }
     })
   },
 
@@ -88,6 +91,11 @@ export const bookApi = {
   // 删除图书
   deleteBook(id) {
     return axios.delete(`${API_BASE}/books/${id}`)
+  },
+
+  // 批量删除图书
+  deleteBooks(bookIds) {
+    return axios.delete(`${API_BASE}/books/batch`, { data: { book_ids: bookIds } })
   },
 
   // 上传图书

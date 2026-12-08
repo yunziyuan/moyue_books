@@ -281,6 +281,7 @@ const onSubmit = async () => {
   gap: 6px;
   font-size: 13px;
   color: #64748b;
+  padding-bottom: 20px;
 }
 
 .footer-tip {

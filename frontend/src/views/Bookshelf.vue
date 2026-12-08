@@ -98,6 +98,15 @@
             <el-radio-button label="list">列表</el-radio-button>
           </el-radio-group>
         </div>
+        <el-button
+          size="small"
+          class="select-toggle"
+          :type="selectionMode ? 'primary' : 'default'"
+          plain
+          @click="toggleSelectionMode"
+        >
+          <el-icon><Select /></el-icon> {{ selectionMode ? '退出多选' : '多选' }}
+        </el-button>
         <div class="vt-group">
           <span class="vt-label">
             <el-icon><Sort /></el-icon> 排序
@@ -119,6 +128,18 @@
       <el-button size="small" text type="primary" class="filter-tip-clear" @click="setStatus('')">
         清除筛选
       </el-button>
+    </div>
+
+    <!-- 多选批量操作条 -->
+    <div v-if="selectionMode && selectedBookIds.length" class="selection-bar">
+      <span class="selection-count">已选择 <b>{{ selectedBookIds.length }}</b> 本图书（可跨页）</span>
+      <div class="selection-actions">
+        <el-button size="small" @click="selectCurrentPage">全选本页</el-button>
+        <el-button size="small" @click="clearSelection">取消选择</el-button>
+        <el-button size="small" type="danger" :loading="batchDeleting" @click="deleteSelectedBooks">
+          <el-icon><Delete /></el-icon> 批量删除
+        </el-button>
+      </div>
     </div>
 
     <!-- 加载中 -->
@@ -164,7 +185,15 @@
           class="grid-col"
           :style="{ '--i': index }"
         >
-          <BookCard :book="book" :index="index" show-meta @click="goToDetail(book.id)">
+          <BookCard
+            :book="book"
+            :index="index"
+            show-meta
+            :selectable="selectionMode"
+            :selected="selectedBookIds.includes(book.id)"
+            @click="goToDetail(book.id)"
+            @select="toggleBookSelection(book.id, !selectedBookIds.includes(book.id))"
+          >
             <template #actions>
               <el-button
                 v-if="book.file_type === 'epub' || book.file_type === 'kepub' || book.file_type === 'pdf' || book.file_type === 'azw3' || book.file_type === 'mobi' || book.file_type === 'md' || book.file_type === 'txt'"
@@ -223,7 +252,15 @@
 
     <!-- 列表视图 -->
     <div v-else class="list-view">
-      <el-table :data="books" class="book-table">
+      <el-table
+        ref="tableRef"
+        :data="books"
+        row-key="id"
+        class="book-table"
+        @select="onTableRowSelect"
+        @select-all="onTableSelectAll"
+      >
+        <el-table-column v-if="selectionMode" type="selection" width="48" />
         <el-table-column prop="title" label="书名" min-width="240">
           <template #default="{ row }">
             <div class="table-book">
@@ -421,7 +458,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, reactive } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, reactive, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { bookApi } from '@/api/book'
@@ -439,6 +476,13 @@ const router = useRouter()
 const isSelectedShelf = computed(() => shelfMode.value === SHELF_MODE_SELECTED)
 
 const books = ref([])
+
+// 多选批量删除：网格/列表共用 selectedBookIds，进入多选模式后才展示勾选控件
+const selectionMode = ref(false)
+const selectedBookIds = ref([])
+const batchDeleting = ref(false)
+const tableRef = ref(null)
+
 const loading = ref(false)
 const total = ref(0)
 const page = ref(1)
@@ -495,6 +539,7 @@ const setStatus = (status) => {
   if (activeStatus.value === status) return
   activeStatus.value = status
   page.value = 1
+  clearSelection()
   loadBooks()
 }
 
@@ -558,6 +603,80 @@ const formatDate = (dateStr) => {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
 }
 
+// ===== 多选批量删除 =====
+const clearSelection = () => {
+  selectedBookIds.value = []
+  if (tableRef.value?.clearSelection) tableRef.value.clearSelection()
+}
+
+const toggleSelectionMode = () => {
+  selectionMode.value = !selectionMode.value
+  clearSelection()
+}
+
+const toggleBookSelection = (id, checked) => {
+  if (checked) {
+    if (!selectedBookIds.value.includes(id)) selectedBookIds.value.push(id)
+  } else {
+    selectedBookIds.value = selectedBookIds.value.filter((x) => x !== id)
+  }
+}
+
+// 列表视图：分页后按已选 ID 回填当前页勾选；用户勾选只影响当前页，跨页选择由 selectedBookIds 统一维护
+const syncTableSelection = async () => {
+  if (viewMode.value !== 'list' || !selectionMode.value) return
+  await nextTick()
+  if (!tableRef.value?.toggleRowSelection) return
+  books.value.forEach((b) => tableRef.value.toggleRowSelection(b, selectedBookIds.value.includes(b.id)))
+}
+
+const onTableRowSelect = (selection, row) => {
+  if (!selectionMode.value) return
+  toggleBookSelection(row.id, selection.some((r) => r.id === row.id))
+}
+
+const onTableSelectAll = (selection) => {
+  if (!selectionMode.value) return
+  const pageIds = books.value.map((b) => b.id)
+  const onPage = new Set(selection.map((r) => r.id))
+  pageIds.forEach((id) => {
+    const shouldSelect = onPage.has(id)
+    const has = selectedBookIds.value.includes(id)
+    if (shouldSelect && !has) selectedBookIds.value.push(id)
+    if (!shouldSelect && has) selectedBookIds.value = selectedBookIds.value.filter((x) => x !== id)
+  })
+}
+
+const selectCurrentPage = () => {
+  books.value.forEach((b) => {
+    if (!selectedBookIds.value.includes(b.id)) selectedBookIds.value.push(b.id)
+  })
+  syncTableSelection()
+}
+
+const deleteSelectedBooks = async () => {
+  if (!selectedBookIds.value.length) return ElMessage.warning('请先选择要删除的图书')
+  const ids = [...selectedBookIds.value]
+  try {
+    await ElMessageBox.confirm(
+      `确定要删除选中的 ${ids.length} 本图书吗？删除后不可恢复。`,
+      '批量删除图书',
+      { type: 'warning', confirmButtonText: '确定删除', cancelButtonText: '取消' }
+    )
+    batchDeleting.value = true
+    const { data } = await bookApi.deleteBooks(ids)
+    const deleted = data?.deleted ?? ids.length
+    ElMessage.success(`已删除 ${deleted} 本图书`)
+    clearSelection()
+    loadBooks()
+    loadStats()
+  } catch (e) {
+    if (e !== 'cancel') ElMessage.error(extractError(e) || '批量删除失败')
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
 const buildBookParams = () => ({
   page: page.value,
   page_size: pageSize.value,
@@ -579,6 +698,7 @@ const loadBooks = async () => {
     if (seq !== booksSeq) return
     books.value = data.data || []
     total.value = data.total || 0
+    syncTableSelection()
   } catch (e) {
     if (seq !== booksSeq) return
     // 列表加载失败不弹错误提醒（空数据/网络抖动属正常情况），静默降级为空列表
@@ -601,6 +721,7 @@ const loadMoreBooks = async () => {
     if (seq !== booksSeq) return
     books.value = books.value.concat(data.data || [])
     total.value = data.total || 0
+    syncTableSelection()
   } catch (e) {
     if (seq !== booksSeq) return
     console.warn('加载更多图书失败', e)
@@ -683,6 +804,7 @@ const loadCategories = async () => {
 const setCategory = (cat) => {
   activeCategory.value = cat
   page.value = 1
+  clearSelection()
   loadBooks()
 }
 
@@ -711,6 +833,7 @@ const generateAudiobook = (book) => {
 // 搜索：回车后同步到路由 query，触发 watch 重新加载
 const applySearch = () => {
   page.value = 1
+  clearSelection()
   const q = searchQuery.value.trim()
   if (route.query.q === q || (!route.query.q && !q)) {
     loadBooks()
@@ -757,6 +880,7 @@ const deleteBook = async (id) => {
     await ElMessageBox.confirm('确定要删除这本图书吗？', '提示', { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' })
     await bookApi.deleteBook(id)
     ElMessage.success('删除成功')
+    selectedBookIds.value = selectedBookIds.value.filter((x) => x !== id)
     loadBooks()
   } catch (e) {
     if (e !== 'cancel') ElMessage.error('删除失败')
@@ -768,6 +892,7 @@ const removeFromShelf = async (id) => {
   try {
     await bookApi.setBooksShelf([id], false)
     ElMessage.success('已移出书架')
+    selectedBookIds.value = selectedBookIds.value.filter((x) => x !== id)
     loadBooks()
   } catch (e) {
     ElMessage.error(extractError(e))
@@ -897,10 +1022,11 @@ watch(viewMode, (v) => {
 })
 watch(sortBy, () => { page.value = 1; loadBooks() })
 // 账号级书架习惯变化（本页保存、其它标签页或其它设备同步）后重新拉取列表
-watch(isSelectedShelf, () => { page.value = 1; loadBooks() })
+watch(isSelectedShelf, () => { page.value = 1; clearSelection(); loadBooks() })
 watch(() => route.query.q, (val) => {
   searchQuery.value = val || ''
   page.value = 1
+  clearSelection()
   loadBooks()
 })
 
@@ -960,6 +1086,7 @@ onUnmounted(() => {
 .stats-row,
 .toolbar,
 .filter-tip,
+.selection-bar,
 .grid-view,
 .list-view,
 .pagination,
@@ -1003,6 +1130,35 @@ onUnmounted(() => {
 }
 .filter-tip-clear {
   flex-shrink: 0;
+}
+
+/* ========== 多选批量操作条 ========== */
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--app-primary) 12%, #fff), #fff);
+  border: 1px solid color-mix(in srgb, var(--app-primary) 30%, transparent);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--app-primary) 10%, transparent);
+}
+.selection-count {
+  font-size: 13px;
+  color: #475569;
+}
+.selection-count b {
+  color: var(--app-primary);
+  font-size: 15px;
+}
+.selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* ========== 页面头部（标题 + 搜索） ========== */
@@ -1333,6 +1489,15 @@ onUnmounted(() => {
   border-color: transparent;
   color: #fff;
   box-shadow: 0 4px 14px color-mix(in srgb, var(--app-primary) 35%, transparent);
+}
+.select-toggle.el-button {
+  border-color: color-mix(in srgb, var(--app-primary) 30%, transparent);
+  color: var(--app-primary);
+  background: rgba(255, 255, 255, 0.7);
+}
+.select-toggle.el-button:hover {
+  border-color: var(--app-primary);
+  background: color-mix(in srgb, var(--app-primary) 8%, #fff);
 }
 
 /* ========== 图书卡片（网格） ========== */

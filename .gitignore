@@ -35,3 +35,5 @@ backend/data/tts-models
 server.log
 mise.toml
 .vscode/*
+developer.key
+developer.csr
