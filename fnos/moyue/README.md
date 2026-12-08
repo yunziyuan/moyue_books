@@ -61,6 +61,26 @@ fnos/
 
 生成后在飞牛 **应用中心 → 手动安装** 上传 `.fpk` 即可。
 
+## 开发者证书签名（fnpack 1.3.x / 应用中心上架）
+
+从 fnpack 1.3.x 起，`fnpack build` 默认要求开发者证书签名，缺少证书会直接失败。在飞牛开发者平台用 `developer.csr` 申请并下载证书后，把私钥和证书放到仓库根目录：
+
+```
+developer.key
+developer.crt
+```
+
+构建机器导入一次即可：
+
+```bash
+fnpack cert import -key ./developer.key -crt ./developer.crt
+fnpack cert status    # 确认 Key / Cert 都不再显示 missing
+```
+
+`./fnos/build.sh --pack` 在检测到这两个文件后会自动执行上述导入再调用 `fnpack build`，生成的 `.fpk` 自动带开发者签名；未安装 fnpack 时走内置打包器，产物**不带签名**。GitHub Actions 当前未安装 fnpack，使用内置打包器出包，无需证书。
+
+> 私钥与证书仅保存在本地，已加入 `.gitignore`，切勿提交到仓库或 CI 缓存。
+
 ## 访问方式
 
 - **统一网关**：桌面图标打开，即 `https://<NAS>/app/moyue`（Unix Socket + `gatewayPrefix`）

@@ -37,3 +37,4 @@ mise.toml
 .vscode/*
 developer.key
 developer.csr
+developer.crt

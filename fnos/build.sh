@@ -9,6 +9,12 @@
 #   ./fnos/build.sh --pack         # 额外生成 .fpk（有 fnpack 用官方工具，否则用内置打包器）
 #   ./fnos/build.sh --skip-web     # 跳过前端构建（沿用已有 frontend/dist）
 #
+# 签名说明：
+#   fnpack 1.3.x 的 build 默认要求开发者证书。若在仓库根目录放置
+#   developer.key / developer.crt，--pack 时会自动执行
+#   fnpack cert import -key ./developer.key -crt ./developer.crt 后再打包，
+#   生成的 .fpk 自动带开发者签名；内置打包器产物不带签名。
+#
 # 产物目录: fnos/moyue/
 #   app/bin/moyue        Go 单二进制（前端已内嵌，含 HTTP + Unix Socket 网关）
 #   app/ui               桌面入口配置（.url + 图标）
@@ -119,7 +125,8 @@ sed -i.bak -e "s|^platform .*|platform              = $PLATFORM|" "$APP_DIR/mani
 ok "manifest platform=$PLATFORM"
 
 # ---------------------------------------------------------------------------
-# 5) 打包 .fpk：优先官方 fnpack，未安装则用内置打包器（fpk = tar.gz）
+# 5) 打包 .fpk：优先官方 fnpack（存在 developer.key/crt 时自动导入证书签名），
+#    未安装则用内置打包器（fpk = tar.gz，无签名）
 #    包结构：app.tgz + cmd/ + config/ + wizard/ + ui/ + manifest(含 checksum) + ICON*
 # ---------------------------------------------------------------------------
 manifest_val() { grep "^$1" "$APP_DIR/manifest" | awk -F'=' '{print $2}' | tr -d ' \r'; }
@@ -171,9 +178,19 @@ pack_fpk() {
 if [ "$DO_PACK" = 1 ]; then
   if command -v fnpack >/dev/null 2>&1; then
     info "使用官方 fnpack 打包 ..."
+    # fnpack 1.3.x 的 build 默认要求开发者证书；仓库根目录有证书时自动导入
+    if [ -f "$ROOT/developer.key" ] && [ -f "$ROOT/developer.crt" ]; then
+      info "导入 fnpack 开发者证书 ..."
+      (cd "$ROOT" && fnpack cert import -key ./developer.key -crt ./developer.crt) \
+        && ok "证书已导入" \
+        || warn "证书导入失败，fnpack build 可能因缺少签名证书而失败"
+    else
+      warn "未检测到仓库根目录的 developer.key / developer.crt"
+      warn "若使用 fnpack 1.3.x，请先执行: fnpack cert import -key ./developer.key -crt ./developer.crt"
+    fi
     (cd "$APP_DIR" && fnpack build) && ok "fnpack 打包完成"
   else
-    warn "未检测到 fnpack，改用内置打包器生成 .fpk"
+    warn "未检测到 fnpack，改用内置打包器生成 .fpk（不含开发者签名）"
     pack_fpk
   fi
 fi
@@ -182,6 +199,7 @@ echo
 info "============================================================"
 info "  fnOS 应用目录就绪: fnos/moyue"
 info "  生成 .fpk: ./fnos/build.sh ${ARCH_IN} --pack （或用官方 fnpack build -d fnos/moyue）"
+info "  签名: 仓库根目录放 developer.key/developer.crt，--pack 时自动导入 fnpack 证书"
 info "  然后在飞牛 fnOS 应用中心手动安装生成的 .fpk"
 info "  默认端口: 18080（网关入口 /app/moyue，也可直接用 IP:18080 访问）"
 info "============================================================"
