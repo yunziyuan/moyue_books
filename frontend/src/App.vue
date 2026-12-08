@@ -141,14 +141,22 @@ html[data-page-transition="off"] .page-fade-leave-to {
 
 /* ===== 用户下拉弹框（挂载在 body，需全局样式） ===== */
 .user-popper {
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.9);
-  border-radius: 14px;
-  box-shadow: 0 18px 48px rgba(31, 38, 135, 0.18);
-  padding: 8px;
+  min-width: 190px;
+  padding: 6px;
   margin-top: 8px;
+  background: #fff;
+  border: 1px solid #eef2f7;
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+}
+.user-popper:focus,
+.user-popper:focus-visible {
+  outline: none;
+}
+.user-popper .el-popper__arrow::before {
+  background: #fff;
+  border-color: #eef2f7;
 }
 
 .user-popper .el-dropdown-menu {
@@ -161,23 +169,26 @@ html[data-page-transition="off"] .page-fade-leave-to {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px 12px;
-  border-bottom: 1px solid rgba(99, 102, 241, 0.12);
+  padding: 9px 10px 11px;
+  margin-bottom: 0;
+  border-radius: 0;
+  border-bottom: 1px solid #f1f5f9;
+  background: transparent;
 }
 
 .user-popper-avatar {
   flex-shrink: 0;
-  width: 40px;
-  height: 40px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 600;
   color: #fff;
   background: var(--app-gradient);
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--app-primary) 35%, transparent);
+  box-shadow: none;
 }
 
 .user-popper-info {
@@ -185,38 +196,38 @@ html[data-page-transition="off"] .page-fade-leave-to {
 }
 
 .user-popper-name {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
-  color: #1e293b;
+  color: #0f172a;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 160px;
+  max-width: 130px;
 }
 
 .user-popper-sub {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: 11px;
   color: #94a3b8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 160px;
+  max-width: 130px;
 }
 
 .user-popper .el-dropdown-menu__item {
-  border-radius: 9px;
-  height: 42px;
-  line-height: 42px;
-  padding: 0 12px;
-  margin-top: 6px;
-  color: #f43f5e;
+  border-radius: 8px;
+  height: 36px;
+  line-height: 36px;
+  padding: 0 10px;
+  margin-top: 4px;
+  color: #e11d48;
   font-size: 13px;
 }
 
 .user-popper .el-dropdown-menu__item:hover,
 .user-popper .el-dropdown-menu__item:focus {
-  background: rgba(244, 63, 94, 0.08);
-  color: #f43f5e;
+  background: #f8fafc;
+  color: #e11d48;
 }
 </style>

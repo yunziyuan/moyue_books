@@ -278,7 +278,7 @@ html[data-menu-glow="on"] :deep(.el-menu-item.is-active) {
 }
 
 .user-card:hover {
-  background: color-mix(in srgb, var(--app-primary) 8%, transparent);
+  background: rgba(148, 163, 184, 0.1);
 }
 
 .user-avatar {
