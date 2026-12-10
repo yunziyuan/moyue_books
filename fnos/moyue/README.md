@@ -119,3 +119,24 @@ chown -R moyue:moyue /vol1/@appshare/moyue/uploads
 ```
 
 数据库中的旧文件路径由后端 `ResolvePath` 的 `/uploads/` 重映射规则自动兼容，无需改库。
+
+## 文件读写接口权限限制（飞牛 FAQ）
+
+按官方 FAQ「有文件读写接口时要注意什么」及「授权与文件」要求，后端已对**所有用户可控路径**做统一校验：
+
+- 不接受 `../`、URL 编码（如 `%2e%2e%2f`）、反斜杠、NUL 等绕过；先 `Clean` 再校验。
+- 飞牛环境只接受**真实存在**的 `/vol<数字>/...` 绝对路径（`/volume-fake` 之类会被拒绝）。
+- 按完整目录边界判断是否位于应用已授权目录内（`/vol1/share-other` 不属于 `/vol1/share`）；授权目录通过 `trim.file.getSharedAccessibleFolders` 从宿主查询，缓存 1 分钟。
+- 解析父目录符号链接后再判断边界，防止通过软链跳出授权目录。
+- 写/删与读取分开检查权限；配置 `MB_FNOS_UID` 后会调用 `trim.file.checkUserACL`，分别要求 `readable` / `writable` / `deletable` 为 `true`（应用自身的 ACL 不等于当前用户权限）。
+
+涉及接口：扫描文件夹、创建/修改媒体库、收藏夹封面路径、分段音频读取；上传文件名只取 `Base` 作为元数据，落盘路径始终由服务端生成。
+
+### 部署前配置
+
+1. `config/resource` 已声明 `api-scope`: `trim.file.sharedAccess`、`trim.file.userAcl`。
+2. 在飞牛 **应用设置 → 授权目录** 中为应用授权要扫描的目录（管理员操作）；后端会自动读取。
+3. 如需额外放行目录，可在应用环境变量设置 `MB_ALLOWED_PATHS=/vol1/1000/books,/vol2/1000/books`（逗号分隔）。
+4. 如需按当前用户做读/写/删校验，设置 `MB_FNOS_UID=<飞牛用户 UID>`；`TRIM_API_TOKEN` 由系统注入，不要手动配置或写入前端。
+
+未配置授权目录时，飞牛环境下用户扫描路径会被拒绝（返回 400），这是预期的安全行为。

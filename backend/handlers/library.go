@@ -58,9 +58,10 @@ func CreateLibrary(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写媒体库名称"})
 		return
 	}
-	dir := req.Path
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(utils.ProjectRoot, dir)
+	dir, err := utils.ValidUserPath(req.Path, utils.AccessRead)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "目录不存在或不可访问: " + dir})
@@ -126,9 +127,10 @@ func UpdateLibrary(c *gin.Context) {
 		updates["name"] = strings.TrimSpace(*req.Name)
 	}
 	if req.Path != nil && strings.TrimSpace(*req.Path) != "" {
-		dir := *req.Path
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(utils.ProjectRoot, dir)
+		dir, err := utils.ValidUserPath(*req.Path, utils.AccessRead)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
 		}
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "目录不存在或不可访问: " + dir})

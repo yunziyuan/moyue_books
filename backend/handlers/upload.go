@@ -224,8 +224,10 @@ func UploadBook(c *gin.Context) {
 	category := strings.TrimSpace(c.PostForm("category"))
 
 	// 检查格式
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	baseName := strings.TrimSuffix(header.Filename, ext)
+	// 客户端文件名只作为元数据使用，先取 Base 避免路径片段进入数据库
+	fileName := filepath.Base(header.Filename)
+	ext := strings.ToLower(filepath.Ext(fileName))
+	baseName := strings.TrimSuffix(fileName, ext)
 	isText := ext == ".md" || ext == ".txt"
 	if !SupportedFormats[ext] {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported file format: " + ext})
@@ -350,8 +352,9 @@ func UploadBooks(c *gin.Context) {
 		func() {
 			defer file.Close()
 
-			ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
-			baseName := strings.TrimSuffix(fileHeader.Filename, ext)
+			fileName := filepath.Base(fileHeader.Filename)
+			ext := strings.ToLower(filepath.Ext(fileName))
+			baseName := strings.TrimSuffix(fileName, ext)
 			isText := ext == ".md" || ext == ".txt"
 			if !SupportedFormats[ext] {
 				results = append(results, map[string]interface{}{
@@ -472,8 +475,8 @@ func UploadCover(c *gin.Context) {
 	}
 	defer file.Close()
 
-	// 只接受图片
-	ext := strings.ToLower(filepath.Ext(header.Filename))
+	// 只接受图片；客户端文件名只用于取扩展名
+	ext := strings.ToLower(filepath.Ext(filepath.Base(header.Filename)))
 	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "only jpg/png allowed"})
 		return

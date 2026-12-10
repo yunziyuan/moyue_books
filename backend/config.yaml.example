@@ -20,6 +20,14 @@
 #   TRIM_PKGETC    静态配置目录（etc/），config.yaml 默认放置于此
 #   TRIM_APPSHARE  用户共享数据（shares/），上传文件默认存放于 $TRIM_APPSHARE/uploads，
 #                  用户可在飞牛"文件管理"中直接访问
+#
+# 飞牛文件权限限制（FAQ：有文件读写接口时要注意什么）：
+#   所有用户路径（扫描/媒体库）先在后端规范化，并限制到真实 /vol* 卷、应用已授权目录
+#   （通过 trim.file.getSharedAccessibleFolders 查询）与当前用户 ACL。
+#   MB_ALLOWED_PATHS  额外允许的绝对路径，逗号分隔；飞牛下需为 /vol1/... 形式
+#   MB_FNOS_UID       飞牛当前使用用户 UID，配置后调用 trim.file.checkUserACL 分别检查
+#                     读/写/删权限（未配置则只校验应用授权目录）
+#   TRIM_API_TOKEN    由系统在启动应用脚本时注入，禁止写入配置或前端
 # ============================================================
 
 server:

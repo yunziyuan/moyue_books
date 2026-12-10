@@ -9,6 +9,7 @@ import (
 	"my-books/backend/config"
 	"my-books/backend/middleware"
 	"my-books/backend/models"
+	"my-books/backend/utils"
 
 	"github.com/gin-gonic/gin"
 )
@@ -182,6 +183,11 @@ func UpdateCollection(c *gin.Context) {
 		updates["description"] = *input.Description
 	}
 	if input.CoverPath != nil {
+		// cover_path 会进入数据库并最终被文件读取接口使用，写入前同样校验边界
+		if _, err := utils.SafeResolvePath(*input.CoverPath); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		updates["cover_path"] = *input.CoverPath
 	}
 	if input.SortOrder != nil {

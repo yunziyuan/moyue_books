@@ -413,7 +413,11 @@ func ServeAudiobookAudio(c *gin.Context) {
 		return
 	}
 	dir := services.AudiobookDirFor(uid, task.BookID)
-	audioPath := filepath.Join(dir, filepath.Base(file))
+	audioPath, err := utils.ValidUserPath(filepath.Join(dir, filepath.Base(file)), utils.AccessRead)
+	if err != nil || !utils.IsWithinRoot(dir, audioPath) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "非法音频路径"})
+		return
+	}
 	f, err := os.Open(audioPath)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "音频不存在"})

@@ -38,9 +38,11 @@ func ScanFolder(c *gin.Context) {
 		return
 	}
 
-	dir := req.Path
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(utils.ProjectRoot, dir)
+	// 飞牛 FAQ：所有用户路径必须先规范化、限制到真实卷与已授权目录，再交给文件操作
+	dir, err := utils.ValidUserPath(req.Path, utils.AccessRead)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
