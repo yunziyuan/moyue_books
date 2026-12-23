@@ -38,6 +38,9 @@ get_lan_ip() {
 }
 LAN_IP="$(get_lan_ip)"
 
+# 将已打包 APK 放入前端静态资源（内容未变不刷新 mtime，不会触发无谓重建）
+"$PROJECT_DIR/scripts/embed-apk.sh"
+
 # 检查前端源码是否比内嵌产物更新，有更新才重新构建（避免每次启动都耗时）
 needs_frontend_build() {
   local dist_index="$PROJECT_DIR/backend/html/dist/index.html"

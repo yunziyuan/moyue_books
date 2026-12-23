@@ -167,7 +167,8 @@ const baseMenuItems = [
   { path: '/libraries', label: '媒体库', icon: 'Collection' },
   { path: '/book-sources', label: '书源', icon: 'Connection' },
   { path: '/stats', label: '阅读统计', icon: 'TrendCharts' },
-  { path: '/reviews', label: '读后感', icon: 'Notebook' }
+  { path: '/reviews', label: '读后感', icon: 'Notebook' },
+  { path: '/download', label: '下载 App', icon: 'Cellphone' }
 ]
 const menuItems = computed(() =>
   isAndroidNative

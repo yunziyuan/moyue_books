@@ -32,6 +32,7 @@ jobs:
         working-directory: frontend
         run: |
           npm ci
+          ../scripts/embed-apk.sh
           npm run build
           cp -r dist ../backend/html/dist
 

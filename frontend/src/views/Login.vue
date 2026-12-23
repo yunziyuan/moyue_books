@@ -53,6 +53,13 @@
           <el-link type="primary" :underline="false" @click="switchMode('login')">去登录</el-link>
         </template>
       </div>
+
+      <div class="app-download-link">
+        <el-link type="primary" :underline="false" @click="router.push('/download')">
+          <el-icon><Cellphone /></el-icon>
+          <span>下载安卓 App</span>
+        </el-link>
+      </div>
     </div>
 
     <p class="footer-tip" :class="{ hidden: keyboardOffset > 0 }">首次注册的用户将自动接管本机已有书库数据</p>
@@ -283,7 +290,18 @@ const onSubmit = async () => {
   gap: 6px;
   font-size: 13px;
   color: #64748b;
+}
+.app-download-link {
+  margin-top: 18px;
   padding-bottom: 20px;
+  text-align: center;
+}
+.app-download-link .el-link {
+  font-size: 13px;
+}
+.app-download-link .el-icon {
+  margin-right: 4px;
+  vertical-align: -2px;
 }
 
 .footer-tip {

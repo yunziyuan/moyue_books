@@ -49,6 +49,10 @@
           <el-icon><Setting /></el-icon>
           <span>设置</span>
         </el-menu-item>
+        <el-menu-item index="/download">
+          <el-icon><Cellphone /></el-icon>
+          <span>下载 App</span>
+        </el-menu-item>
       </el-menu>
 
       <!-- 用户信息（桌面端） -->

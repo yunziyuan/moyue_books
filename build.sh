@@ -10,7 +10,8 @@ echo "  个人图书管理系统 - 生产构建"
 echo "=========================================="
 
 echo ""
-echo "[1/4] 构建前端 (vite build)..."
+echo "[1/4] 内嵌 Android APK 并构建前端 (vite build)..."
+"$PROJECT_DIR/scripts/embed-apk.sh"
 cd "$PROJECT_DIR/frontend"
 npm run build
 

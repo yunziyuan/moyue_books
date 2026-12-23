@@ -98,6 +98,8 @@ if [ "$SKIP_WEB" = 0 ]; then
     info "安装前端依赖 npm install ..."
     (cd "$ROOT/frontend" && npm install --silent --no-audit --no-fund)
   fi
+  info "内嵌 Android APK（供应用内下载页扫码下载）..."
+  "$ROOT/scripts/embed-apk.sh"
   info "构建前端（网关前缀 ${GATEWAY_PREFIX}）..."
   # VITE_BASE：index.html 资源引用前缀（兼容无尾斜杠访问）
   # VITE_API_BASE：前端请求 /app/moyue/api/...，由网关反代到应用

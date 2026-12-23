@@ -38,8 +38,8 @@ watchEffect(() => {
 
 // 首次使用协议门禁
 const agreementAgreed = ref(hasAgreedAgreement())
-const isSharePreview = computed(() => route.path.startsWith('/share/'))
-const showAgreementGate = computed(() => !agreementAgreed.value && !isSharePreview.value)
+const isAgreementExempt = computed(() => route.path.startsWith('/share/') || route.path === '/download')
+const showAgreementGate = computed(() => !agreementAgreed.value && !isAgreementExempt.value)
 const onAgreementAgreed = () => {
   agreementAgreed.value = true
 }

@@ -24,6 +24,8 @@ backend/data/uploads/
 # 前端构建产物（由 vite build 生成；build.sh 会同步到 backend/html/dist 并内嵌）
 frontend/dist/
 backend/html/dist/
+# 构建时由 scripts/embed-apk.sh 从 releases/app/ 复制而来，不重复入库
+frontend/public/download/
 backend/data/logs/
 frontend/vite.log
 backend/.DS_Store

@@ -15,8 +15,12 @@ WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
+# 将已打包的 Android APK 放入前端静态资源（供下载页扫码/点击下载）
+COPY releases/app/ /releases/app/
+COPY scripts/embed-apk.sh /scripts/embed-apk.sh
 # 默认 base='./'，直接以根路径提供前端；fpk 网关前缀由 fnos/build.sh 注入，此处无需设置
-RUN npm run build \
+RUN /scripts/embed-apk.sh \
+  && npm run build \
   && mkdir -p /dist \
   && cp -r dist/. /dist
 

@@ -24,6 +24,8 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 fi
 
 echo "==> 1/3 构建前端（移动端纯构建，base 为相对路径）"
+# 避免将 APK 自身再次打进 Android 应用资源（apk 内嵌 apk 会造成体积翻倍）
+rm -f "$FRONTEND/public/download/moyue.apk" "$FRONTEND/public/download/info.json"
 (cd "$FRONTEND" && npm run build)
 
 echo "==> 2/3 同步前端产物到 Android 工程（Capacitor）"

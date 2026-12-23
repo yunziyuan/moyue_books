@@ -18,10 +18,12 @@ import Login from '@/views/Login.vue'
 import SharePreview from '@/views/SharePreview.vue'
 import AudiobookSharePreview from '@/views/AudiobookSharePreview.vue'
 import ServerSetup from '@/views/ServerSetup.vue'
+import AppDownload from '@/views/AppDownload.vue'
 
 const routes = [
   { path: '/', redirect: '/bookshelf' },
   { path: '/login', name: 'Login', component: Login, meta: { public: true } },
+  { path: '/download', name: 'AppDownload', component: AppDownload, meta: { public: true } },
   { path: '/share/:token', name: 'SharePreview', component: SharePreview, meta: { public: true } },
   { path: '/share/audio/:token', name: 'AudiobookSharePreview', component: AudiobookSharePreview, meta: { public: true } },
   { path: '/bookshelf', name: 'Bookshelf', component: Bookshelf },
@@ -81,7 +83,7 @@ router.beforeEach((to) => {
 // 白名单：只接受以下前缀的"来时路径"作为合法目标，避免分享页/登录页等污染
 const VALID_PREV_PREFIXES = ['/bookshelf', '/upload', '/book/', '/reader/',
   '/collections', '/categories', '/audiobooks', '/stats',
-  '/reviews', '/settings', '/libraries', '/library/', '/book-sources']
+  '/reviews', '/settings', '/libraries', '/library/', '/book-sources', '/download']
 
 router.beforeEach((to, from) => {
   // 阅读页：捕获来路（避免 router.back 落到重复 reader entry 上）

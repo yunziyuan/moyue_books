@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"encoding/json"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -334,7 +335,22 @@ func registerFrontend(r *gin.Engine, prefixes []string) {
 		ext := path.Ext(name)
 		if ext != "" && ext != ".html" {
 			if data, err := fs.ReadFile(dist, name); err == nil {
-				c.Data(http.StatusOK, mime.TypeByExtension(ext), data)
+				contentType := mime.TypeByExtension(ext)
+				if ext == ".apk" {
+					// 强制正确的 APK MIME 与附件下载，避免部分浏览器/网关按 application/octet-stream 打开失败
+					contentType = "application/vnd.android.package-archive"
+					filename := path.Base(name)
+					if info, err := fs.ReadFile(dist, "download/info.json"); err == nil {
+						var meta struct {
+							Filename string `json:"filename"`
+						}
+						if json.Unmarshal(info, &meta) == nil && meta.Filename != "" {
+							filename = filepath.Base(meta.Filename)
+						}
+					}
+					c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+				}
+				c.Data(http.StatusOK, contentType, data)
 				return
 			}
 			c.Status(http.StatusNotFound)
