@@ -700,7 +700,9 @@ const readerRootStyle = computed(() => {
   const t = THEMES[theme.value] || THEMES.light
   return {
     '--cr-bg': t.bg,
-    '--cr-paper': t.paperBg
+    '--cr-paper': t.paperBg,
+    // 桌面双栏翻书用纯白纸面（对标 turn.js steve-jobs 展示），其它主题沿用主题纸色
+    '--book-paper': theme.value === 'light' ? '#ffffff' : t.paperBg
   }
 })
 

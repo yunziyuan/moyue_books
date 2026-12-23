@@ -1,8 +1,11 @@
 <template>
-  <div ref="rootEl" class="book-spread-root" :style="{ '--page-w': pageWidth + 'px', '--page-h': pageHeight + 'px' }">
+  <div ref="rootEl" class="book-spread-root" :style="rootStyle">
     <div class="book-pages">
       <template v-if="docUrl">
         <div class="book-cover-frame" />
+        <!-- 左右书口厚度：随阅读进度变化，模拟 turn.js 的纸张堆叠深度 -->
+        <div class="book-stack left" :style="{ width: stackWidth.left + 'px' }" />
+        <div class="book-stack right" :style="{ width: stackWidth.right + 'px' }" />
         <iframe
           ref="leftFrame"
           class="book-page left"
@@ -22,6 +25,34 @@
           scrolling="no"
           @load="onFrameLoad('right')"
         />
+        <!-- 翻动书叶：正反两面都是真实书页，绕书脊做 3D 翻转并带随角度变化的折痕明暗 -->
+        <div ref="turnHost" class="book-turn-host" :class="[{ 'is-active': turnActive, 'is-next': turnNext, 'is-prev': !turnNext }]">
+          <div class="turn-leaf">
+            <div class="turn-face front">
+              <iframe
+                ref="turnFrontFrame"
+                class="turn-iframe"
+                :src="docUrl"
+                sandbox="allow-same-origin"
+                scrolling="no"
+                @load="onTurnFrameLoad"
+              />
+              <div class="turn-face-shade" />
+            </div>
+            <div class="turn-face back">
+              <iframe
+                ref="turnBackFrame"
+                class="turn-iframe"
+                :src="docUrl"
+                sandbox="allow-same-origin"
+                scrolling="no"
+                @load="onTurnFrameLoad"
+              />
+              <div class="turn-face-shade" />
+            </div>
+          </div>
+          <div class="turn-inner-shadow" />
+        </div>
         <span class="book-page-num left">{{ page + 1 }}</span>
         <span v-if="page + 1 < pageCount" class="book-page-num right">{{ page + 2 }}</span>
         <div v-if="page + 1 >= pageCount" class="book-end-page">完</div>
@@ -37,9 +68,8 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
-import { PageFlip } from 'page-flip'
 
 const props = defineProps({
   sections: { type: Array, required: true },
@@ -51,9 +81,11 @@ const props = defineProps({
 
 const emit = defineEmits(['progress', 'ready', 'selection', 'selection-clear', 'annotation-click'])
 
-const GAP = 0   // 双栏之间不留空隙，只用一条中线分隔
-const OUTER = 16
-const FLIP_MS = 800
+const GAP = 0       // 双栏之间不留空隙，只用一条中线分隔
+const OUTER = 20    // 最小留白
+const SCALE = 0.94  // 书本相对可用区域的整体缩放，四周留出适当页面空白
+const TURN_MS = 1350   // 对标 turn.js steve-jobs 示例的 1500ms 慢速立体翻页
+const MAX_STACK = 14   // 书口最大厚度（px）
 
 const ANN_CSS = `
 .fr-ann { cursor: pointer; border-radius: 2px; }
@@ -67,17 +99,41 @@ const ANN_CSS = `
 const rootEl = ref(null)
 const leftFrame = ref(null)
 const rightFrame = ref(null)
+const turnHost = ref(null)
+const turnFrontFrame = ref(null)
+const turnBackFrame = ref(null)
 
 const loading = ref(true)
 const error = ref('')
 const docUrl = ref('')
 const pageWidth = ref(400)
 const pageHeight = ref(600)
+const pageLeft = ref(0)
+const pageTop = ref(0)
 const pageCount = ref(1)
 const page = ref(0)
 const flipping = ref(false)
+const turnActive = ref(false)
+const turnNext = ref(true)
+
+const rootStyle = computed(() => ({
+  '--page-w': pageWidth.value + 'px',
+  '--page-h': pageHeight.value + 'px',
+  '--page-left': pageLeft.value + 'px',
+  '--page-top': pageTop.value + 'px',
+}))
+const stackWidth = computed(() => {
+  const total = Math.max(1, pageCount.value - 1)
+  const ratio = Math.max(0, Math.min(1, page.value / total))
+  return {
+    left: Math.round(MAX_STACK * Math.min(1, ratio * 2)),
+    right: Math.round(MAX_STACK * Math.min(1, (1 - ratio) * 2)),
+  }
+})
 
 let loadedFrames = 0
+let turnLoadedFrames = 0
+let pendingTurnCols = null
 let lastProgress = { index: props.initialIndex || 0, fraction: props.initialFraction || 0, totalFraction: 0 }
 let resizeTimer = null
 let resizeObserver = null
@@ -89,16 +145,16 @@ let measureRaf = 0
 let measureRafNested = 0
 let measureGeneration = 0
 let queuedFlipDirection = 0
-let stFlip = null
-let stFlipHost = null
-let stFlipPages = []
-let stFlipFinish = null
+let turnRaf = 0
+let turnFinish = null
 
 // 把所有章节正文合并到同一份文档：书页按整本书连续排版，左右页自然衔接
 async function buildDocument() {
   loading.value = true
   error.value = ''
   loadedFrames = 0
+  turnLoadedFrames = 0
+  pendingTurnCols = null
   cachedSectionStarts = null
   framePageState = new WeakMap()
 
@@ -131,13 +187,21 @@ function measureGeometry() {
   const el = rootEl.value
   if (!el) return
   const usable = Math.max(400, el.clientWidth - GAP - OUTER * 2)
-  pageWidth.value = Math.floor(usable / 2)
-  pageHeight.value = Math.max(320, el.clientHeight - OUTER * 2)
+  pageWidth.value = Math.floor((usable / 2) * SCALE)
+  pageHeight.value = Math.max(320, Math.floor((el.clientHeight - OUTER * 2) * SCALE))
+  // 书页在 .book-pages 中水平/垂直居中后的实际偏移，供书框、书脊、页码、翻页层精确定位
+  pageLeft.value = Math.floor((el.clientWidth - pageWidth.value * 2) / 2)
+  pageTop.value = Math.floor((el.clientHeight - pageHeight.value) / 2)
 }
 
 function pageCss() {
   const w = pageWidth.value
   const h = pageHeight.value
+  // 每页左右留白：用 column-gap 均分到相邻两栏，保证跨章的每一页都有对称页边距
+  const m = Math.round(Math.min(72, Math.max(28, w * 0.11)))
+  const colW = w - m * 2
+  const padTop = Math.round(Math.min(80, Math.max(36, h * 0.11)))
+  const padBottom = Math.round(Math.min(80, Math.max(48, h * 0.1)))
   return `
     html {
       margin: 0 !important; padding: 0 !important;
@@ -145,19 +209,37 @@ function pageCss() {
     }
     body {
       margin: 0 !important;
-      padding: 20px 0 42px !important;
+      box-sizing: border-box !important;
+      padding: ${padTop}px ${m}px ${padBottom}px !important;
       width: ${w}px !important;
       height: ${h}px !important;
-      column-width: ${w}px !important;
-      column-gap: 0 !important;
+      column-width: ${colW}px !important;
+      column-gap: ${m * 2}px !important;
       column-fill: auto !important;
       overflow-x: auto !important;
       overflow-y: hidden !important;
       scrollbar-width: none !important;
     }
     body::-webkit-scrollbar { display: none !important; }
-    .book-section { padding: 0 32px; box-sizing: border-box; }
+    .book-section { padding: 0; }
     ${ANN_CSS}
+    /* 纸质书排版：段首缩进、引文斜体、题注弱化 */
+    p, li, dd, div:not(:has(div, p, ul, ol, table, blockquote, h1, h2, h3, h4, h5, h6)) {
+      text-indent: 1.15em !important;
+    }
+    h1, h2, h3, h4, h5, h6, blockquote, cite, figcaption, caption {
+      text-indent: 0 !important;
+    }
+    blockquote {
+      font-style: italic !important;
+      color: color-mix(in srgb, currentColor 72%, transparent) !important;
+      margin: 0.9em 0 !important;
+    }
+    cite, figcaption, caption {
+      font-size: 0.78em !important;
+      color: color-mix(in srgb, currentColor 58%, transparent) !important;
+    }
+    img, svg { max-width: 100% !important; height: auto !important; }
     p, li, blockquote, dd, h1, h2, h3, h4, h5, h6, figure, img, svg, table {
       break-inside: avoid !important;
       page-break-inside: avoid !important;
@@ -380,7 +462,6 @@ function measurePages(preserveRatio = false) {
     ratio = Math.min(1, Math.max(0, ratio))
     page.value = Math.min(pageCount.value - 1, Math.round(ratio * (pageCount.value - 1)))
     applyPages(true)
-    initStFlip()
     emitProgress()
   }
   measureRaf = requestAnimationFrame(() => {
@@ -408,83 +489,72 @@ function onFrameLoad(side) {
   })
 }
 
-// StPageFlip 只负责 4 张空白书页的卷曲、折叠和阴影；真正正文仍在底层两个 iframe 中滚动。
-function initStFlip() {
-  if (stFlip || !rootEl.value || pageWidth.value <= 0 || pageHeight.value <= 0) return
-  const host = document.createElement('div')
-  host.className = 'book-stflip-host'
-  stFlipPages = Array.from({ length: 4 }, () => {
-    const el = document.createElement('div')
-    el.className = 'book-stflip-page'
-    return el
+function onTurnFrameLoad() {
+  nextTick(() => {
+    for (const frame of [turnFrontFrame.value, turnBackFrame.value]) {
+      updateFontCss(frame)
+      injectPageCss(frame)
+      applyAllAnnotations(frame)
+    }
+    turnLoadedFrames++
+    if (pendingTurnCols) {
+      applyPage(turnFrontFrame.value, pendingTurnCols.front, true)
+      applyPage(turnBackFrame.value, pendingTurnCols.back, true)
+    }
   })
-  host.append(...stFlipPages)
-  rootEl.value.appendChild(host)
-  stFlipHost = host
-
-  stFlip = new PageFlip(host, {
-    width: pageWidth.value,
-    height: pageHeight.value,
-    size: 'stretch',
-    minWidth: pageWidth.value,
-    maxWidth: pageWidth.value,
-    minHeight: pageHeight.value,
-    maxHeight: pageHeight.value,
-    autoSize: false,
-    usePortrait: false,
-    showCover: false,
-    flippingTime: FLIP_MS,
-    drawShadow: true,
-    maxShadowOpacity: 0.5,
-    useMouseEvents: false,
-    showPageCorners: false,
-    disableFlipByClick: true,
-    startPage: 0,
-    startZIndex: 10,
-  })
-  stFlip.on('changeState', e => {
-    if (e.data === 'read' && stFlipFinish) stFlipFinish()
-  })
-  stFlip.loadFromHTML(stFlipPages)
 }
 
-function updateStFlipSize() {
-  if (!stFlip) return
-  const setting = stFlip.getSettings()
-  setting.width = setting.minWidth = setting.maxWidth = pageWidth.value
-  setting.height = setting.minHeight = setting.maxHeight = pageHeight.value
-  stFlip.update()
+// 对标 turn.js steve-jobs 的立体翻页：书叶绕书脊 3D 旋转，正反面显示真实书页，
+// 折痕明暗、内阴影与书叶投影随旋转角度实时变化（对应 turn.js 的 inner/outer-gradient 与 elevation）。
+function setTurnVars(angle, fold) {
+  const host = turnHost.value
+  if (!host) return
+  // 超过 90° 后显式切换正反面，避免 Safari 对 iframe 的 backface-visibility 处理不一致
+  const pastHalf = Math.abs(angle) >= 90
+  const frontFace = turnFrontFrame.value?.parentElement
+  const backFace = turnBackFrame.value?.parentElement
+  if (frontFace) frontFace.style.visibility = pastHalf ? 'hidden' : 'visible'
+  if (backFace) backFace.style.visibility = pastHalf ? 'visible' : 'hidden'
+  host.style.setProperty('--turn-angle', angle + 'deg')
+  host.style.setProperty('--fold', fold.toFixed(3))
+  host.style.setProperty('--shade-front', (0.04 + 0.30 * fold).toFixed(3))
+  host.style.setProperty('--shade-back', (0.04 + 0.26 * fold).toFixed(3))
+  host.style.setProperty('--shade-inner', (0.36 * fold).toFixed(3))
+  host.style.setProperty('--shade-cast', (0.06 + 0.20 * fold).toFixed(3))
 }
 
-function runStFlip(next) {
-  initStFlip()
-  if (!stFlip || !stFlipHost) return Promise.resolve()
+function runTurnAnimation(next) {
   return new Promise(resolve => {
     let done = false
     const finish = () => {
       if (done) return
       done = true
-      clearTimeout(timer)
-      stFlipFinish = null
+      cancelAnimationFrame(turnRaf)
+      turnRaf = 0
+      turnFinish = null
       resolve()
     }
-    const timer = setTimeout(finish, FLIP_MS + 500)
-    stFlipFinish = finish
-    try {
-      // 4 页构成两个可翻的跨页：下一页从第 1 跨页向前翻，上一页从第 2 跨页向后翻。
-      stFlip.turnToPage(next ? 0 : 1)
-      stFlipPages[next ? 2 : 1].classList.add('is-flipping-page')
-      stFlipHost.style.visibility = 'visible'
-      if (next) stFlip.flipNext('bottom')
-      else stFlip.flipPrev('bottom')
-    } catch { finish() }
+    turnFinish = finish
+    let start = null
+    const step = ts => {
+      if (start == null) start = ts
+      const raw = Math.min(1, (ts - start) / TURN_MS)
+      // easeInOutCubic：起手缓、中段快、落页轻，贴近 turn.js 的纸质翻页手感
+      const eased = raw < 0.5 ? 4 * raw * raw * raw : 1 - Math.pow(-2 * raw + 2, 3) / 2
+      const angle = eased * 180
+      const fold = Math.sin(eased * Math.PI)
+      setTurnVars(next ? -angle : angle, fold)
+      if (raw < 1) turnRaf = requestAnimationFrame(step)
+      else finish()
+    }
+    setTurnVars(0, 0)
+    turnRaf = requestAnimationFrame(step)
   })
 }
 
-function cleanupStFlip() {
-  stFlipPages.forEach(el => el.classList.remove('is-flipping-page'))
-  if (stFlipHost) stFlipHost.style.visibility = 'hidden'
-  stFlipFinish = null
+function cleanupTurn() {
+  turnActive.value = false
+  turnFinish = null
 }
 
 async function pageFlip(direction) {
@@ -505,17 +575,38 @@ async function pageFlip(direction) {
   const targetRight = targetLeft + 1
   flipping.value = true
 
-  // 翻页纸下方先备好目标页：下一组先换右栏，上一组先换左栏
+  // 翻起的书叶：正面=当前被翻走的一页，背面=翻过去后落到对侧的新页
+  const frontCol = next ? oldPage + 1 : oldPage
+  const backCol = next ? targetLeft : targetRight
+  pendingTurnCols = { front: frontCol, back: backCol }
+  applyPage(turnFrontFrame.value, frontCol, true)
+  applyPage(turnBackFrame.value, backCol, true)
+  // 书叶下方的静态页先备好"被掀起后露出"的那一栏
   applyPage(next ? rightFrame.value : leftFrame.value, next ? targetRight : targetLeft)
 
+  turnNext.value = next
+  setTurnVars(0, 0)
+  await nextTick()
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  if (!reduceMotion) await runStFlip(next)
+  if (!reduceMotion && turnLoadedFrames >= 2) {
+    turnActive.value = true
+    await runTurnAnimation(next)
+  } else if (!reduceMotion) {
+    // 极少数情况下翻页 iframe 尚未 load 完：等一帧再显示，避免闪出空白书叶
+    await new Promise(r => setTimeout(r, 120))
+    if (turnLoadedFrames >= 2) {
+      applyPage(turnFrontFrame.value, frontCol, true)
+      applyPage(turnBackFrame.value, backCol, true)
+      turnActive.value = true
+      await runTurnAnimation(next)
+    }
+  }
   if (!rootEl.value) return
 
   applyPage(next ? leftFrame.value : rightFrame.value, next ? targetLeft : targetRight)
   page.value = targetLeft
   flipping.value = false
-  cleanupStFlip()
+  cleanupTurn()
   emitProgress()
 
   const queued = queuedFlipDirection
@@ -560,13 +651,14 @@ function clearSelection() {
   }
 }
 function applyAnnotation(ann) {
-  applyAnnotationToFrame(leftFrame.value, ann)
-  applyAnnotationToFrame(rightFrame.value, ann)
+  for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
+    applyAnnotationToFrame(frame, ann)
+  }
   measurePages(true)
   return true
 }
 function removeAnnotation(id) {
-  for (const frame of [leftFrame.value, rightFrame.value]) {
+  for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
     const doc = frame?.contentDocument
     doc?.querySelectorAll(`.fr-ann[data-id="${id}"]`).forEach(el => el.replaceWith(...el.childNodes))
   }
@@ -587,16 +679,18 @@ function updateFontCss(frame) {
 }
 
 watch(() => props.fontCss, () => {
-  // 字号、行距和字体只更新两个 style 节点，不再重新抓取、解析并加载整本书。
-  updateFontCss(leftFrame.value)
-  updateFontCss(rightFrame.value)
+  // 字号、行距和字体只更新四个 style 节点，不再重新抓取、解析并加载整本书。
+  for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
+    updateFontCss(frame)
+  }
   if (!loading.value) measurePages(true)
 })
 
 watch(() => props.annotations, () => {
   if (loading.value) return
-  applyAllAnnotations(leftFrame.value)
-  applyAllAnnotations(rightFrame.value)
+  for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
+    applyAllAnnotations(frame)
+  }
   measurePages(true)
 }, { deep: true })
 
@@ -607,8 +701,9 @@ onMounted(async () => {
     if (!rootEl.value || !loading.value) return
     const doc = leftFrame.value?.contentDocument
     if (doc?.body?.querySelector?.('.book-section')) {
-      injectPageCss(leftFrame.value)
-      injectPageCss(rightFrame.value)
+      for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
+        injectPageCss(frame)
+      }
       measurePages()
       loading.value = false
       emit('ready')
@@ -623,9 +718,9 @@ onMounted(async () => {
       clearTimeout(resizeTimer)
       resizeTimer = setTimeout(() => {
         measureGeometry()
-        updateStFlipSize()
-        injectPageCss(leftFrame.value)
-        injectPageCss(rightFrame.value)
+        for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
+          injectPageCss(frame)
+        }
         measurePages(true)
       }, 200)
     })
@@ -638,17 +733,10 @@ onBeforeUnmount(() => {
   clearTimeout(loadGuardTimer)
   cancelMeasure()
   queuedFlipDirection = 0
-  cleanupStFlip()
-  if (stFlip) {
-    const render = stFlip.getRender()
-    const draw = render.render.bind(render)
-    stFlip.destroy()
-    // 库的渲染循环不会自行停止，销毁后令其空转，不再访问已移除的 DOM。
-    render.render = () => { if (stFlip) draw(performance.now()) }
-    stFlip = null
-    stFlipHost = null
-    stFlipPages = []
-  }
+  cancelAnimationFrame(turnRaf)
+  turnRaf = 0
+  turnFinish?.()
+  cleanupTurn()
   resizeObserver?.disconnect()
   if (currentUrl) URL.revokeObjectURL(currentUrl)
   for (const sec of props.sections) {
@@ -687,49 +775,83 @@ defineExpose({
   position: relative;
   isolation: isolate;
 }
-/* 整本摊开书籍的浅色外框与柔和投影 */
+/* 摊开书籍的白色纸面外框 + 柔和投影 + 上下书脊压条 */
 .book-cover-frame {
   position: absolute;
-  left: calc(50% - var(--page-w) - 12px);
-  top: 4px;
-  width: calc(var(--page-w) * 2 + 24px);
-  height: calc(var(--page-h) + 24px);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--cr-paper, #fdfaf3) 92%, #d4d4d8);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08),
-    inset 0 0 0 1px rgba(15, 23, 42, 0.06);
+  left: calc(var(--page-left) - 10px);
+  top: calc(var(--page-top) - 10px);
+  width: calc(var(--page-w) * 2 + 20px);
+  height: calc(var(--page-h) + 20px);
+  border-radius: 3px;
+  background: var(--book-paper, var(--cr-paper, #fdfaf3));
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
   pointer-events: none;
 }
+.book-cover-frame::before,
+.book-cover-frame::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 10px;
+  background: linear-gradient(90deg, #5b5b5b, #7a7a7a 50%, #5b5b5b);
+  border-radius: 1px;
+}
+.book-cover-frame::before { top: -1px; }
+.book-cover-frame::after { bottom: -1px; }
 .book-page {
   position: relative;
   z-index: 1;
   width: var(--page-w);
   height: var(--page-h);
   border: 0;
-  background: var(--cr-paper, #fdfaf3);
+  background: var(--book-paper, var(--cr-paper, #fdfaf3));
   display: block;
   flex: 0 0 auto;
   contain: layout paint;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
 }
-.book-page.left { border-radius: 10px 0 0 10px; }
-.book-page.right { border-radius: 0 10px 10px 0; }
+.book-page.left { border-radius: 2px 0 0 2px; }
+.book-page.right { border-radius: 0 2px 2px 0; }
 .book-page.hidden { visibility: hidden; }
+/* 书口纸张堆叠厚度，随阅读进度增减（对应 turn.js 的 updateDepth） */
+.book-stack {
+  position: absolute;
+  top: var(--page-top);
+  height: var(--page-h);
+  z-index: 2;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, rgba(0, 0, 0, 0.10), transparent 45%),
+    repeating-linear-gradient(90deg, #e5e5e5 0 1px, #fafafa 1px 2px, #efefef 2px 3px);
+}
+.book-stack.left {
+  left: calc(var(--page-left) - 10px);
+  border-radius: 2px 0 0 2px;
+}
+.book-stack.right {
+  right: calc(var(--page-left) - 10px);
+  border-radius: 0 2px 2px 0;
+  background:
+    linear-gradient(270deg, rgba(0, 0, 0, 0.10), transparent 45%),
+    repeating-linear-gradient(90deg, #e5e5e5 0 1px, #fafafa 1px 2px, #efefef 2px 3px);
+}
 /* 书脊凹槽：两侧渐变 + 中线 */
 .book-spine {
   position: absolute;
-  left: calc(50% - 18px);
-  top: 16px;
-  width: 36px;
+  left: calc(var(--page-left) + var(--page-w) - 20px);
+  top: var(--page-top);
+  width: 40px;
   height: var(--page-h);
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(0, 0, 0, 0.03) 22%,
-    rgba(0, 0, 0, 0.10) 44%,
-    rgba(0, 0, 0, 0.18) 50%,
-    rgba(0, 0, 0, 0.10) 56%,
-    rgba(0, 0, 0, 0.03) 78%,
+    rgba(0, 0, 0, 0.02) 24%,
+    rgba(0, 0, 0, 0.07) 46%,
+    rgba(0, 0, 0, 0.12) 50%,
+    rgba(0, 0, 0, 0.07) 54%,
+    rgba(0, 0, 0, 0.02) 76%,
     transparent 100%
   );
   z-index: 6;
@@ -742,25 +864,28 @@ defineExpose({
   top: 0;
   bottom: 0;
   width: 1px;
-  background: rgba(0, 0, 0, 0.16);
+  background: rgba(0, 0, 0, 0.10);
 }
+/* 页码居中于每页底部（对标 steve-jobs 示例） */
 .book-page-num {
   position: absolute;
-  bottom: 30px;
+  top: calc(var(--page-top) + var(--page-h) - 30px);
+  width: var(--page-w);
+  text-align: center;
   z-index: 4;
-  color: color-mix(in srgb, var(--el-text-color-primary, #1f2937) 52%, transparent);
+  color: #9ca3af;
   font-size: 11px;
   line-height: 1;
   pointer-events: none;
 }
-.book-page-num.left { left: calc(50% - var(--page-w) + 24px); }
-.book-page-num.right { right: calc(50% - var(--page-w) + 24px); }
+.book-page-num.left { left: var(--page-left); }
+.book-page-num.right { left: calc(var(--page-left) + var(--page-w)); }
 .book-end-page {
   position: absolute;
-  left: 50%;
+  left: calc(var(--page-left) + var(--page-w));
   width: var(--page-w);
   text-align: center;
-  top: 50%;
+  top: calc(var(--page-top) + var(--page-h) / 2);
   transform: translateY(-50%);
   color: #94a3b8;
   font-size: 13px;
@@ -768,40 +893,98 @@ defineExpose({
   z-index: 4;
   pointer-events: none;
 }
-:deep(.book-stflip-host) {
+/* turn.js 风格 3D 翻页舞台：与书页严格对齐，透视 2000px */
+.book-turn-host {
+  --turn-angle: 0deg;
+  --fold: 0;
+  --shade-front: 0.04;
+  --shade-back: 0.04;
+  --shade-inner: 0;
+  --shade-cast: 0.06;
   position: absolute;
-  left: calc(50% - var(--page-w));
-  top: 16px;
+  left: var(--page-left);
+  top: var(--page-top);
   width: calc(var(--page-w) * 2);
   height: var(--page-h);
-  z-index: 8;
+  perspective: 2000px;
+  transform-style: preserve-3d;
+  z-index: 10;
   visibility: hidden;
   pointer-events: none;
 }
-:deep(.book-stflip-host .stf__wrapper) {
+.book-turn-host.is-active { visibility: visible; }
+.turn-leaf {
+  position: absolute;
+  top: 0;
+  width: var(--page-w);
+  height: var(--page-h);
+  transform-style: preserve-3d;
+  transform: rotateY(var(--turn-angle));
+  will-change: transform;
+  z-index: 2;
+}
+.book-turn-host.is-next .turn-leaf { left: var(--page-w); transform-origin: 0 50%; }
+.book-turn-host.is-prev .turn-leaf { left: 0; transform-origin: 100% 50%; }
+.turn-face {
   position: absolute;
   inset: 0;
-  padding-bottom: 0 !important;
+  overflow: hidden;
+  background: var(--book-paper, var(--cr-paper, #fdfaf3));
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, var(--shade-cast));
 }
-:deep(.book-stflip-host .stf__block) {
+.turn-face.back { transform: rotateY(180deg); }
+.turn-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: var(--book-paper, var(--cr-paper, #fdfaf3));
+}
+.turn-face-shade {
   position: absolute;
   inset: 0;
-  perspective: 2200px;
+  pointer-events: none;
 }
-/* 静态页与底层页透明，直接透出 iframe 正文；仅翻动的那一张显示纸张与纹理。 */
-:deep(.book-stflip-host .stf__item) {
-  background: transparent !important;
-  box-shadow: none !important;
-}
-:deep(.book-stflip-host .stf__item.is-flipping-page) {
-  background: var(--cr-paper, #fdfaf3) !important;
-  background-image: repeating-linear-gradient(
-    to bottom,
-    transparent 0,
-    transparent 27px,
-    rgba(120, 120, 120, 0.06) 28px,
-    transparent 29px
+/* 折痕明暗随角度移动：靠近书脊一侧渐暗，中段带纸面弯曲高光 */
+.book-turn-host.is-next .turn-face.front .turn-face-shade {
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, var(--shade-front)) 0%,
+    rgba(255, 255, 255, calc(var(--fold) * 0.20)) 42%,
+    rgba(0, 0, 0, 0) 82%
   );
-  box-shadow: 0 1px 12px rgba(0, 0, 0, 0.2) !important;
+}
+.book-turn-host.is-prev .turn-face.front .turn-face-shade {
+  background: linear-gradient(
+    270deg,
+    rgba(0, 0, 0, var(--shade-front)) 0%,
+    rgba(255, 255, 255, calc(var(--fold) * 0.20)) 42%,
+    rgba(0, 0, 0, 0) 82%
+  );
+}
+.book-turn-host.is-next .turn-face.back .turn-face-shade {
+  background: linear-gradient(270deg, rgba(0, 0, 0, var(--shade-back)) 0%, rgba(0, 0, 0, 0) 72%);
+}
+.book-turn-host.is-prev .turn-face.back .turn-face-shade {
+  background: linear-gradient(90deg, rgba(0, 0, 0, var(--shade-back)) 0%, rgba(0, 0, 0, 0) 72%);
+}
+/* 翻起书叶投在下方露出的书页上的内阴影 */
+.turn-inner-shadow {
+  position: absolute;
+  top: 0;
+  height: var(--page-h);
+  width: calc(var(--page-w) * 0.8);
+  z-index: 1;
+  pointer-events: none;
+}
+.book-turn-host.is-next .turn-inner-shadow {
+  left: var(--page-w);
+  background: linear-gradient(90deg, rgba(0, 0, 0, var(--shade-inner)) 0%, rgba(0, 0, 0, 0) 100%);
+}
+.book-turn-host.is-prev .turn-inner-shadow {
+  right: var(--page-w);
+  background: linear-gradient(270deg, rgba(0, 0, 0, var(--shade-inner)) 0%, rgba(0, 0, 0, 0) 100%);
 }
 </style>
