@@ -13,6 +13,7 @@ import Audiobooks from '@/views/Audiobooks.vue'
 import Categories from '@/views/Categories.vue'
 import LibraryDetail from '@/views/LibraryDetail.vue'
 import LibraryHub from '@/views/LibraryHub.vue'
+import BookSources from '@/views/BookSources.vue'
 import Login from '@/views/Login.vue'
 import SharePreview from '@/views/SharePreview.vue'
 import AudiobookSharePreview from '@/views/AudiobookSharePreview.vue'
@@ -32,6 +33,7 @@ const routes = [
   { path: '/categories', name: 'Categories', component: Categories },
   { path: '/libraries', name: 'Libraries', component: LibraryHub },
   { path: '/library/:id', name: 'LibraryDetail', component: LibraryDetail, props: true },
+  { path: '/book-sources', name: 'BookSources', component: BookSources },
   // 导入图书已整合进媒体库页面（tab 切换），这里重定向以保持旧链接 / 书架入口可用
   { path: '/upload', redirect: { path: '/libraries', query: { tab: 'import' } } },
   { path: '/audiobooks', name: 'Audiobooks', component: Audiobooks },
@@ -79,7 +81,7 @@ router.beforeEach((to) => {
 // 白名单：只接受以下前缀的"来时路径"作为合法目标，避免分享页/登录页等污染
 const VALID_PREV_PREFIXES = ['/bookshelf', '/upload', '/book/', '/reader/',
   '/collections', '/categories', '/audiobooks', '/stats',
-  '/reviews', '/settings', '/libraries', '/library/']
+  '/reviews', '/settings', '/libraries', '/library/', '/book-sources']
 
 router.beforeEach((to, from) => {
   // 阅读页：捕获来路（避免 router.back 落到重复 reader entry 上）

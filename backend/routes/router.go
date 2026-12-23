@@ -232,6 +232,22 @@ func registerAPI(r *gin.Engine, prefix string) {
 				libraries.GET("/:id/logs", handlers.ListLibraryScanLogs)
 			}
 
+			// 公开书源（OPDS / 古登堡 / Internet Archive / arXiv / Open Library / 自建书库）
+			sources := authed.Group("/book-sources")
+			{
+				sources.GET("", handlers.ListBookSources)
+				sources.PUT("/enabled", handlers.UpdateBookSourceEnabled)
+				sources.POST("/test", handlers.TestBookSource)
+				sources.POST("", handlers.CreateBookSource)
+				sources.PUT("/:id", handlers.UpdateBookSource)
+				sources.DELETE("/:id", handlers.DeleteBookSource)
+				sources.GET("/search", handlers.SearchBookSources)
+				sources.GET("/browse", handlers.BrowseBookSource)
+				sources.GET("/formats", handlers.BookSourceFormats)
+				sources.POST("/import", handlers.ImportBookFromSource)
+				sources.GET("/cover", handlers.BookSourceCover)
+			}
+
 			// 统计（基础）
 			authed.GET("/stats", handlers.GetStats)
 

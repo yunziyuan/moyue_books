@@ -31,6 +31,7 @@
 - **阅读进度保存**：自动保存当前章节与百分比进度。
 - **阅读统计**：藏书总数、正在阅读、已读完、总页数。
 - **阅读划线**：划线、批注功能
+- **公开书源**：统一搜索古登堡计划、Internet Archive、arXiv、Open Library、电子书下载宝库（24,000+ 中文书目，跳转网盘下载页）以及自建 OPDS / Calibre-Web 书库（HTTP Basic），可选按目录浏览；支持直链下载的书源由后端代理并自动入库
 
 ## 技术栈
 
@@ -241,6 +242,11 @@ docker run -d -p 18080:18080 -v "$(pwd)/data:/app/data" moyue-books
 | GET    | `/api/books/:id/content`  | 获取 EPUB 目录 / 章节内容        |
 | GET    | `/api/books/:id/download` | 下载原文件                       |
 | GET    | `/api/stats`              | 统计信息                         |
+| GET    | `/api/book-sources`       | 内置与自定义书源列表             |
+| POST   | `/api/book-sources`       | 添加自定义 OPDS 书源             |
+| GET    | `/api/book-sources/search`| 统一搜索公开书源                 |
+| GET    | `/api/book-sources/browse`| 浏览 OPDS 目录 / 书源内搜索      |
+| POST   | `/api/book-sources/import`| 下载书源书籍并导入本地书架       |
 
 ## 使用说明
 

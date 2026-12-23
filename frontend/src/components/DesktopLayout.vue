@@ -33,6 +33,10 @@
           <el-icon><Collection /></el-icon>
           <span>媒体库</span>
         </el-menu-item>
+        <el-menu-item index="/book-sources">
+          <el-icon><Connection /></el-icon>
+          <span>书源</span>
+        </el-menu-item>
         <el-menu-item index="/stats">
           <el-icon><TrendCharts /></el-icon>
           <span>阅读统计</span>

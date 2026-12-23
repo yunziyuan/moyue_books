@@ -68,6 +68,7 @@ func InitDB() {
 		&models.Library{},
 		&models.LibraryScanLog{},
 		&models.UserFont{},
+		&models.BookSource{},
 	)
 	if err != nil {
 		log.Fatal("failed to migrate database:", err)
