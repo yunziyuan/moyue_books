@@ -190,11 +190,6 @@
     <div class="fr-body" ref="frBodyEl">
       <PdfReader v-if="isPdf" :embedded="true" ref="pdfRef" :id="props.id" :book="bookInfo"
         @pdf-select="onPdfSelect" @pdf-clear="onPdfClear" />
-      <!-- 隐藏的 foliate-view 仅用于解析书籍（拿到 sections 数据） -->
-      <foliate-view
-        v-show="false"
-        ref="hiddenFoliate"
-      />
       <!-- 连续滚动阅读器（默认模式） -->
       <ScrollContinuousReader
         v-if="continuousReady && !isPdf && !desktopTwoPage"
@@ -443,11 +438,10 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, ArrowRight, List, Search, Setting, FullScreen, Close, Loading, Notebook, Delete, ZoomIn, ZoomOut, Microphone, CaretRight, Aim, Back, Right, VideoPlay, VideoPause } from '@element-plus/icons-vue'
-import 'foliate-js/view.js' // 注册 <foliate-view> 自定义元素（用于隐藏实例解析书籍元数据）
 
 import PdfReader from './PdfReader.vue'
 import ScrollContinuousReader from './ScrollContinuousReader.vue'
@@ -464,6 +458,7 @@ import { loadReaderPrefs, saveReaderPrefs, READER_FONT_OPTIONS, DEFAULT_FONT_FAM
 import { useDevice, useIsMobile } from '@/utils/useDevice'
 import { useTtsPlayer, splitSentences, normTtsText } from '@/utils/ttsPlayer'
 import { nativeFetch } from '@/utils/nativeHttp'
+import { createNamedFile, makeFoliateBook, resolveNavigation, buildTocAnchors, buildTocFractions } from '@/utils/foliateBook'
 
 const props = defineProps({
   id: { type: [String, Number], required: true },
@@ -472,7 +467,9 @@ const props = defineProps({
 
 const router = useRouter()
 const rootEl = ref(null)
-const hiddenFoliate = ref(null) // 隐藏的 foliate-view，仅用于解析书籍（拿到 sections/toc）
+const parsedBook = shallowRef(null) // foliate-js 解析出的 Book 对象（shallowRef 避免 Proxy 破坏内部私有字段）
+const tocAnchors = ref([])          // [{ index, anchor, label, href }]，用于目录锚点跳转
+const tocFractions = ref([])        // [{ index, sectionFraction, label }]，用于章节内标题反查
 const continuousReaderRef = ref(null) // ScrollContinuousReader 实例引用
 const bookReaderRef = ref(null)       // 桌面双栏翻书阅读器实例引用
 function activeReader() { return desktopTwoPage.value ? bookReaderRef.value : continuousReaderRef.value }
@@ -849,6 +846,10 @@ async function openBook() {
   continuousReady.value = false
   continuousSections.value = []
   continuousInitial.value = { index: 0, fraction: 0 }
+  parsedBook.value = null
+  flatToc.value = []
+  tocAnchors.value = []
+  tocFractions.value = []
   try {
     const res = await fetchBookFile()
     if (!res.ok) {
@@ -858,20 +859,29 @@ async function openBook() {
     const blob = await res.blob()
     // foliate 的格式探测会读取 file.name（如 name.endsWith('.cbz')），
     // 而 fetch 得到的 Blob 没有 name，会抛 "Cannot read properties of undefined (reading 'endsWith')"。
-    // 包装成带文件名的 File 即可正常执行格式探测。
+    // 包装成带文件名的 File（旧浏览器无 File 构造器时降级为带 name 的 Blob）即可正常探测格式。
     const ft = (bookInfo.value?.file_type || props.book?.file_type || '').toLowerCase()
-    const rawName = (bookInfo.value?.file_path || 'book').split(/[\\/]/).pop()
+    let rawName = (bookInfo.value?.file_path || 'book').split(/[\\/]/).pop().split(/[?#]/)[0]
+    try { rawName = decodeURIComponent(rawName) } catch { /* 保留原始名称 */ }
     // md/txt 图书经后端按需转为 EPUB 提供（见后端 ServeBookFile），
     // 必须以 .epub 命名供 foliate 正确探测格式
-    const filename = ft === 'md' || ft === 'txt' ? `${props.id}.epub` : rawName
-    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' })
-    // 用隐藏的 foliate-view 仅做"书籍解析"：拿到 sections/toc 元数据
-    const v = hiddenFoliate.value
-    await v.open(file)
-    const sections = v.book?.sections || []
+    const filename = ft === 'md' || ft === 'txt' ? `${props.id}.epub` : (rawName || `${props.id}.epub`)
+    const file = createNamedFile(blob, filename)
+    // 直接用 foliate-js 的 makeBook 解析（含移动端 File 随机读取失败的内存副本重试），
+    // 绕开隐藏 <foliate-view> 在旧 WebView 中因 adoptedStyleSheets 缺失导致的解析失败。
+    const book = await makeFoliateBook(file)
+    const sections = book?.sections || []
     if (!sections.length) throw new Error('未找到可用的章节数据')
-    // 目录
-    flatToc.value = flattenToc(v.book?.toc || [])
+    parsedBook.value = book
+    const toc = flattenToc(book.toc || [])
+    flatToc.value = toc
+    // 目录锚点/章节内比例异步补建，不阻塞首屏打开
+    buildTocAnchors(book, toc).then(async (anchors) => {
+      if (parsedBook.value !== book) return
+      tocAnchors.value = anchors
+      const fractions = await buildTocFractions(book, anchors)
+      if (parsedBook.value === book) tocFractions.value = fractions
+    }).catch(() => {})
     // 恢复进度：兼容旧 CFI（解析到 section index）与新 JSON {"i","f"}
     let initialIndex = 0
     let initialFraction = 0
@@ -884,10 +894,10 @@ async function openBook() {
           initialFraction = Math.max(0, Math.min(1, p.f || 0))
         } else {
           // 旧 CFI：尝试解析为章节 index（找不到则用全书进度近似）
-          try {
-            const resolved = await v.resolveNavigation(saved)
-            initialIndex = Math.max(0, Math.min(resolved.index || 0, sections.length - 1))
-          } catch (e) {
+          const resolved = await resolveNavigation(book, saved)
+          if (resolved && typeof resolved.index === 'number') {
+            initialIndex = Math.max(0, Math.min(resolved.index, sections.length - 1))
+          } else {
             const frac = (bookInfo.value?.progress || 0) / 100
             initialIndex = Math.floor(frac * sections.length)
             initialFraction = frac * sections.length - initialIndex
@@ -918,41 +928,34 @@ function flattenToc(items, depth = 0, out = []) {
   return out
 }
 
-// 构建 sectionIdx → TOC label 的映射（同一章节可能对应多个 TOC 条目，取最近的）
+// 构建 sectionIdx → TOC label 的回退映射（同一章节对应多个目录项时取第一条，
+// 精确定位由 tocFractions 按章内比例完成；同步 splitTOCHref 兼容 azw3/MOBI 异步解析）
 const sectionToTocLabel = computed(() => {
   const map = new Map()
-  const v = hiddenFoliate.value
-  if (!v?.book?.sections || !flatToc.value.length) return map
-  for (const item of flatToc.value) {
-    if (!item.href) continue
-    let idx = -1
-    // azw3/MOBI：resolveNavigation 是异步的（返回 Promise），computed 内无法 await，
-    // 因此优先用同步的 splitTOCHref(href) → [index, pos] 直接取章节序号。
-    if (typeof v.book?.splitTOCHref === 'function') {
+  for (const a of tocAnchors.value) {
+    if (!map.has(a.index)) map.set(a.index, a.label)
+  }
+  const book = parsedBook.value
+  if (!map.size && book?.splitTOCHref) {
+    for (const item of flatToc.value) {
+      if (!item.href) continue
       try {
-        const r = v.book.splitTOCHref(item.href)
-        if (Array.isArray(r) && typeof r[0] === 'number') idx = r[0]
+        const r = book.splitTOCHref(item.href)
+        if (Array.isArray(r) && typeof r[0] === 'number' && !map.has(r[0])) map.set(r[0], item.label)
       } catch {}
-    }
-    // EPUB 等格式：同步 resolveNavigation
-    if (idx < 0) {
-      try {
-        const resolved = v.resolveNavigation(item.href)
-        if (resolved && typeof resolved.index === 'number') idx = resolved.index
-      } catch {}
-    }
-    if (idx >= 0) {
-      // 后出现的覆盖前面（取最深嵌套 TOC 的 label）
-      map.set(idx, item.label)
     }
   }
   return map
 })
 
-// 当前章节标题
-function updateChapterTitle(idx) {
+// 当前章节标题：优先用目录锚点在章节内的比例反查，解决单个 XHTML 含多条目录时标题错位
+function updateChapterTitle(idx, fraction = 0) {
   currentChapterIndex.value = idx
-  const label = sectionToTocLabel.value.get(idx) || sectionToTocLabel.value.get(idx - 1)
+  const candidates = tocFractions.value.filter(
+    a => a.index === idx && a.sectionFraction <= fraction + 0.02
+  )
+  let label = candidates.length ? candidates[candidates.length - 1].label : ''
+  if (!label) label = sectionToTocLabel.value.get(idx) || sectionToTocLabel.value.get(idx - 1) || ''
   currentChapterTitle.value = label || `第 ${idx + 1} 节`
 }
 
@@ -1034,8 +1037,8 @@ function onContinuousProgress(p) {
   progress.value = anchorPercent(p.index, p.fraction)
   // 连续滚动无单章内的"页"概念，清空旧分页的标签
   pageLabel.value = ''
-  // 章节切换时更新标题
-  if (p.index !== currentChapterIndex.value) updateChapterTitle(p.index)
+  // 章节切换或跨目录锚点时更新标题
+  updateChapterTitle(p.index, p.fraction)
   scheduleSave(p.index, p.fraction)
 }
 
@@ -1045,21 +1048,24 @@ function onContinuousReady() {
 }
 
 // ============ 导航（连续滚动版） ============
-// 目录跳转：隐藏 foliate-view 解析 href → 解析到章节 index → 滚动到该章
-// 关键：azw3/MOBI 的 book.resolveHref 是 async（返回 Promise），而 EPUB 的是同步返回。
-// 必须 await 才能兼容两种格式——否则 azw3 下拿到 Promise，resolved.index 为 undefined，
-// 判断不成立，目录点击看起来"没有任何反应"。
+// 目录跳转：解析 href → { index, anchor } → 滚动到该章节并精确定位到锚点
+// 关键：azw3/MOBI 的 resolveHref 是 async，EPUB 是同步；必须 await 兼容两者。
+// 同时把 anchor 传给阅读器，避免"单个 XHTML 含多个目录锚点"时全部跳到章节开头。
 async function goToHref(href) {
   if (!href) return
-  const v = hiddenFoliate.value
-  if (!v) return
+  const book = parsedBook.value
+  if (!book) return
+  showToc.value = false
   try {
-    const resolved = await v.resolveNavigation(href)
+    const resolved = await resolveNavigation(book, href)
     if (resolved && typeof resolved.index === 'number') {
-      activeReader()?.scrollToSection?.(resolved.index)
+      await activeReader()?.scrollToSection?.(resolved.index, {
+        anchor: resolved.anchor,
+        behavior: 'auto',
+      })
+      updateChapterTitle(resolved.index)
     }
   } catch (e) { console.warn('goToHref failed', e) }
-  showToc.value = false
 }
 function prevPage() {
   if (isPdf.value) { pdfRef.value?.prevPage(); return }
@@ -1074,15 +1080,19 @@ function nextPage() {
 // 搜索结果跳转：与 goToHref 同理，azw3/MOBI 的解析是异步的，需要 await
 async function jumpToCfi(cfi) {
   if (!cfi) return
-  const v = hiddenFoliate.value
-  if (!v) return
+  const book = parsedBook.value
+  if (!book) return
+  searchOpen.value = false
   try {
-    const resolved = await v.resolveNavigation(cfi)
+    const resolved = await resolveNavigation(book, cfi)
     if (resolved && typeof resolved.index === 'number') {
-      activeReader()?.scrollToSection?.(resolved.index)
+      await activeReader()?.scrollToSection?.(resolved.index, {
+        anchor: resolved.anchor,
+        behavior: 'auto',
+      })
+      updateChapterTitle(resolved.index)
     }
   } catch (e) { console.warn('jumpToCfi failed', e) }
-  searchOpen.value = false
 }
 function onProgressClick(ev) {
   const rect = ev.currentTarget.getBoundingClientRect()

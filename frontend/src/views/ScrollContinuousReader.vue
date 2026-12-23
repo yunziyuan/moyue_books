@@ -18,12 +18,13 @@
         :style="{ height: (block.height || estimatedHeight) + 'px' }"
       >
         <iframe
-          v-if="block.loaded && block.src"
+          v-if="block.loaded && (block.srcdoc || block.src)"
           :ref="el => setIframeRef(block.idx, el)"
-          :src="block.src"
-          sandbox="allow-same-origin allow-scripts"
+          :srcdoc="block.srcdoc || undefined"
+          :src="block.srcdoc ? undefined : block.src"
           class="scr-iframe"
           @load="onIframeLoad(block)"
+          @error="onIframeError(block)"
           scrolling="no"
         />
         <div v-else class="scr-placeholder">
@@ -97,6 +98,7 @@ onMounted(async () => {
     loading: false,
     error: false,
     src: null,
+    srcdoc: null,
     height: 0,
     isEmpty: false,
   }))
@@ -190,6 +192,17 @@ async function loadBlock(idx) {
     try {
       const src = await block.sec.load()
       block.src = src
+      // 手机浏览器（部分 Android WebView / 国产浏览器 / WKWebView）对带 sandbox 的
+      // blob: iframe 支持不佳，正文会渲染成空白且 contentDocument 不可访问。
+      // foliate 的 load() 已把章节内图片/样式等资源替换为同源 blob URL，
+      // 这里把 HTML 读出作为 srcdoc，让主文档内联渲染（资源仍走 blob URL），兼容性最好。
+      block.srcdoc = null
+      if (typeof src === 'string' && src.startsWith('blob:')) {
+        try {
+          const res = await fetch(src)
+          if (res.ok) block.srcdoc = await res.text()
+        } catch { /* fetch 失败则回退：直接用 :src 加载 blob URL */ }
+      }
       block.loaded = true
       block.loading = false
       blocks.value = [...blocks.value]
@@ -221,7 +234,11 @@ async function waitForBlockHeight(idx, maxTries = 30) {
   while (tries < maxTries) {
     const block = blocks.value[idx]
     if (!block || !block.loaded) return
-    if (block.height > 50) return
+    if (block.height > 50 || block.isEmpty) return
+    // iframe 文档已就绪但 onIframeLoad 尚未测量时主动补测，避免空章节白等
+    const iframe = iframeRefs.get(idx)
+    if (iframe?.contentDocument?.readyState === 'complete') measureHeight(block)
+    if (block.height > 50 || block.isEmpty) return
     await new Promise(r => setTimeout(r, 80))
     tries++
   }
@@ -296,7 +313,17 @@ function onIframeLoad(block) {
     measureHeight(block)
     bindSelectionEvents(block)
     applyAnnotationsForBlock(block)
+    // 手机浏览器字体/图片异步落定后内容高度会再变，补测一次避免裁切或空白
+    setTimeout(() => measureHeight(block), 150)
+    setTimeout(() => measureHeight(block), 600)
   })
+}
+
+function onIframeError(block) {
+  console.warn(`[ScrollContinuousReader] iframe load error at section ${block.idx}`)
+  block.error = true
+  block.loading = false
+  blocks.value = [...blocks.value]
 }
 
 // 选择模式：注入 iframe 样式（允许文本选中、屏蔽系统长按呼出的查询/分享菜单）
@@ -811,7 +838,9 @@ function measureHeight(block) {
     if (!doc || !doc.documentElement || !doc.body) return
     // 检测空内容：无文本且无图片等媒体，这类章节通常是 EPUB 里的空白 front matter、
     // 分隔页或转换产生的空节，应当收为 0 高度，避免在阅读器里显示成大片空白纸张。
-    const text = (doc.body.innerText || '').replace(/\s/g, '')
+    // 部分手机浏览器（WKWebView / 国产浏览器）对 iframe 内 innerText 返回空，
+    // 误判成空章节会把整章收为 0 高度导致正文全白；优先用 textContent 判断。
+    const text = (doc.body.textContent || doc.body.innerText || '').replace(/\s/g, '')
     const hasMedia = !!doc.body.querySelector('img, svg, picture, canvas, video, audio')
     const isEmpty = text.length === 0 && !hasMedia
     if (isEmpty) {
@@ -830,6 +859,10 @@ function measureHeight(block) {
     const range = doc.createRange()
     range.selectNodeContents(doc.body)
     let h = range.getBoundingClientRect().height
+    // 部分手机浏览器 Range.getBoundingClientRect 返回 0，回退到 scrollHeight
+    if (!h || h < 10) {
+      h = Math.max(doc.body.scrollHeight || 0, doc.documentElement?.scrollHeight || 0)
+    }
     // range 不含 body 自身上下 padding，补回以保证内容不被 overflow:hidden 裁切
     const cs = doc.defaultView?.getComputedStyle?.(doc.body)
     if (cs) {
@@ -1199,31 +1232,75 @@ function focusAnnInIframe(idx, annId) {
   } catch (e) { /* noop */ }
 }
 
-function scrollToSection(idx, opts = {}) {
-  if (!rootEl.value) return
-  const y = computeSectionY(idx)
-  if (opts.behavior !== undefined) {
-    rootEl.value.scrollTo({ top: y, behavior: opts.behavior })
-  } else {
-    rootEl.value.scrollTo({ top: y, behavior: 'smooth' })
+// 计算目录锚点（Node / Range）在章节 iframe 内相对顶部的像素偏移
+function anchorOffsetInIframe(anchor, iframe, blockIdx) {
+  if (typeof anchor !== 'function' || !iframe) return 0
+  try {
+    const doc = iframe.contentDocument
+    if (!doc?.body) return 0
+    const target = anchor(doc)
+    if (!target || typeof target === 'number') return 0
+    let rect = null
+    // 跨 iframe 的 Range 与父窗口 Range 不同构造器，用特征字段判断
+    if (typeof target.startContainer !== 'undefined') {
+      rect = target.getBoundingClientRect()
+      if ((!rect || (rect.top === 0 && rect.bottom === 0)) && target.startContainer) {
+        const container = target.startContainer.nodeType === 3
+          ? target.startContainer.parentNode
+          : target.startContainer
+        const r = doc.createRange()
+        if (container) { r.selectNodeContents(container); rect = r.getBoundingClientRect() }
+      }
+    } else if (typeof target.getBoundingClientRect === 'function') {
+      rect = target.getBoundingClientRect()
+    }
+    if (!rect) return 0
+    const iframeRect = iframe.getBoundingClientRect()
+    const blockEl = rootEl.value?.querySelectorAll('.scr-block')[blockIdx]
+    const blockRect = blockEl?.getBoundingClientRect()
+    // iframe 内的 getBoundingClientRect 相对 iframe 视口；scrolling="no" 下 scrollY 通常为 0
+    const iframeScroll = iframe.contentWindow?.scrollY || 0
+    return Math.max(0, rect.top - iframeRect.top + iframeScroll + (blockRect ? iframeRect.top - blockRect.top : 0))
+  } catch {
+    return 0
   }
-  // 滚动到搜索结果位置（基于章节内 text 偏移）
-  if (typeof opts.textOffset === 'number') {
-    nextTick(() => {
-      const block = blocks.value[idx]
-      if (!block || !block.loaded) return
-      const iframe = iframeRefs.get(idx)
-      if (!iframe) return
+}
+
+// 目录/搜索/朗读跳转：先加载目标章节及前置若干章节，再用真实 DOM 几何定位，
+// 避免"未加载块按 0 高度累加"以及"单 XHTML 内多个目录锚点全跳到章首"的问题。
+async function scrollToSection(idx, opts = {}) {
+  if (!rootEl.value) return
+  const target = Math.max(0, Math.min(idx, blocks.value.length - 1))
+  const behavior = opts.behavior !== undefined ? opts.behavior : 'smooth'
+  await loadRange(Math.max(0, target - 4), target, 4)
+  await waitForBlockHeight(target, 30)
+
+  const applyScroll = () => {
+    if (!rootEl.value) return
+    const base = domBlockTop(target)
+    if (base == null) return
+    let y = base
+    const iframe = iframeRefs.get(target)
+    if (typeof opts.anchor === 'function') {
+      y += anchorOffsetInIframe(opts.anchor, iframe, target)
+    } else if (typeof opts.textOffset === 'number' && iframe) {
       try {
         const doc = iframe.contentDocument
-        if (!doc || !doc.body) return
-        const totalText = (doc.body.innerText || '').replace(/\s+/g, '').length
-        const frac = totalText > 0 ? Math.min(1, opts.textOffset / totalText) : 0
-        // 在当前章节 iframe 内部做次级滚动
-        iframe.contentWindow?.scrollTo({ top: iframe.contentDocument.documentElement.scrollHeight * frac })
+        if (doc?.body) {
+          const totalText = (doc.body.innerText || '').replace(/\s+/g, '').length
+          const frac = totalText > 0 ? Math.min(1, opts.textOffset / totalText) : 0
+          y += (doc.documentElement?.scrollHeight || 0) * frac
+        }
       } catch {}
-    })
+    }
+    rootEl.value.scrollTo({ top: Math.max(0, y), behavior })
   }
+
+  applyScroll()
+  // 前置块 / 字体异步落定后按真实高度二次校正，消除跳转落点偏移
+  await nextTick()
+  requestAnimationFrame(applyScroll)
+  setTimeout(applyScroll, 180)
 }
 
 function scrollToFraction(fraction) {
@@ -1232,14 +1309,6 @@ function scrollToFraction(fraction) {
   for (const b of blocks.value) totalHeight += (b.height || 0)
   const scrollable = totalHeight - rootEl.value.clientHeight
   rootEl.value.scrollTo({ top: Math.max(0, scrollable * fraction), behavior: 'smooth' })
-}
-
-function computeSectionY(idx) {
-  let y = 0
-  for (let i = 0; i < idx && i < blocks.value.length; i++) {
-    y += blocks.value[i].height || 0
-  }
-  return y
 }
 
 // 字体 CSS 变化时重新注入到已加载的 iframe

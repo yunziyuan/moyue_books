@@ -1,5 +1,9 @@
 #!/bin/bash
 # 个人图书管理系统启动脚本
+# 默认：按需构建前端并内嵌到后端二进制，后端监听局域网（0.0.0.0:18080），
+#       手机/同网段设备直接访问 http://<局域网IP>:18080（生产构建 + 同源 API，加载快）。
+# 开发热更新：DEV=1 ./start.sh（额外启动本机 Vite dev server 127.0.0.1:3000）。
+# 仅本机：MB_LISTEN=loopback ./start.sh
 
 set -e
 
@@ -7,16 +11,73 @@ echo "=========================================="
 echo "  个人图书管理系统 - 启动脚本"
 echo "=========================================="
 
-# 检测必要命令
 command -v go >/dev/null 2>&1 || { echo "错误：需要安装 Go"; exit 1; }
 command -v npm >/dev/null 2>&1 || { echo "错误：需要安装 Node.js/npm"; exit 1; }
 
-# 项目根目录
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DEV="${DEV:-0}"
+# 默认监听局域网 IPv4（0.0.0.0）；如需仅本机可设 MB_LISTEN=loopback
+export MB_LISTEN="${MB_LISTEN:-lan}"
 
-# 启动后端
+# 探测本机局域网 IPv4 地址（用于提示手机/局域网设备访问地址）
+get_lan_ip() {
+  local ip=""
+  if [ "$(uname)" = "Darwin" ]; then
+    for iface in en0 en1 en2 en3; do
+      ip="$(ipconfig getifaddr "$iface" 2>/dev/null || true)"
+      if [ -n "$ip" ] && [ "$ip" != "127.0.0.1" ]; then break; fi
+    done
+  fi
+  if [ -z "$ip" ] && command -v hostname >/dev/null 2>&1; then
+    ip="$(hostname -I 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i !~ /^127\./) {print $i; exit}}')"
+  fi
+  if [ -z "$ip" ] && command -v ifconfig >/dev/null 2>&1; then
+    ip="$(ifconfig 2>/dev/null | awk '/inet / && $2 !~ /^127\./ {print $2; exit}')"
+  fi
+  printf '%s' "$ip"
+}
+LAN_IP="$(get_lan_ip)"
+
+# 检查前端源码是否比内嵌产物更新，有更新才重新构建（避免每次启动都耗时）
+needs_frontend_build() {
+  local dist_index="$PROJECT_DIR/backend/html/dist/index.html"
+  [ -f "$dist_index" ] || return 0
+  local newer
+  newer="$(find "$PROJECT_DIR/frontend/src" \
+    "$PROJECT_DIR/frontend/public" \
+    "$PROJECT_DIR/frontend/index.html" \
+    "$PROJECT_DIR/frontend/vite.config.js" \
+    "$PROJECT_DIR/frontend/package.json" \
+    -type f -newer "$dist_index" -print -quit 2>/dev/null || true)"
+  [ -n "$newer" ]
+}
+
+# [1/3] 前端构建并同步到后端 embed 目录（手机访问的就是这份生产产物）
 echo ""
-echo "[1/3] 正在编译并启动后端服务 (localhost:18080)..."
+if needs_frontend_build; then
+  echo "[1/3] 前端源码有更新，正在构建并同步到后端内嵌目录..."
+  cd "$PROJECT_DIR/frontend"
+  if [ ! -d node_modules ]; then
+    echo "      首次安装前端依赖..."
+    npm install
+  fi
+  npm run build
+  rm -rf "$PROJECT_DIR/backend/html/dist"
+  cp -r "$PROJECT_DIR/frontend/dist" "$PROJECT_DIR/backend/html/dist"
+else
+  echo "[1/3] 使用已有前端构建产物（backend/html/dist，如需强制重建：BUILD_FRONTEND=1 ./start.sh）"
+  if [ "${BUILD_FRONTEND:-0}" = "1" ]; then
+    cd "$PROJECT_DIR/frontend"
+    [ -d node_modules ] || npm install
+    npm run build
+    rm -rf "$PROJECT_DIR/backend/html/dist"
+    cp -r "$PROJECT_DIR/frontend/dist" "$PROJECT_DIR/backend/html/dist"
+  fi
+fi
+
+# [2/3] 编译并启动后端（内嵌前端；MB_LISTEN=lan 监听 0.0.0.0:18080）
+echo ""
+echo "[2/3] 正在编译并启动后端服务 (MB_LISTEN=${MB_LISTEN})..."
 cd "$PROJECT_DIR/backend"
 CGO_ENABLED=0 go build -tags nocgo -o moyue-server .
 
@@ -36,35 +97,44 @@ fi
 ./moyue-server &
 BACKEND_PID=$!
 echo "      后端 PID: $BACKEND_PID"
-
-# 等待后端启动
 sleep 2
 
-# 启动前端
-echo ""
-echo "[2/3] 正在启动前端开发服务器 (localhost:3000)..."
-cd "$PROJECT_DIR/frontend"
-if [ ! -d node_modules ]; then
-    echo "      首次安装前端依赖..."
-    npm install
+# [3/3] 可选开发热更新服务器（默认不启动，避免手机误连慢得多的 Vite dev）
+FRONTEND_PID=""
+if [ "$DEV" = "1" ]; then
+  echo ""
+  echo "[3/3] 正在启动前端开发服务器 (仅本机 127.0.0.1:3000，支持热更新)..."
+  cd "$PROJECT_DIR/frontend"
+  [ -d node_modules ] || npm install
+  ./node_modules/.bin/vite --host 127.0.0.1 --port 3000 &
+  FRONTEND_PID=$!
+  echo "      前端 PID: $FRONTEND_PID"
+  sleep 2
 fi
-npm run dev &
-FRONTEND_PID=$!
-echo "      前端 PID: $FRONTEND_PID"
-
-# 等待前端启动
-sleep 3
 
 echo ""
-echo "[3/3] 启动完成！"
+echo "启动完成！"
 echo ""
-echo "  🌐 前端地址: http://localhost:3000"
-echo "  🔌 API 地址: http://localhost:18080"
+echo "  🌐 本机访问:   http://localhost:18080"
+if [ -n "$LAN_IP" ] && [ "$MB_LISTEN" != "loopback" ] && [ "$MB_LISTEN" != "off" ]; then
+  echo "  📱 手机/局域网: http://${LAN_IP}:18080  (生产构建 + 同源 API，加载快)"
+fi
+if [ -n "$FRONTEND_PID" ]; then
+  echo "  🔧 本机开发:   http://localhost:3000 (Vite 热更新)"
+fi
 echo ""
+echo "  仅本机监听后端：MB_LISTEN=loopback ./start.sh"
+echo "  开启开发热更新：DEV=1 ./start.sh"
+echo "  强制重建前端：  BUILD_FRONTEND=1 ./start.sh"
 echo "  按 Ctrl+C 停止服务"
 echo "=========================================="
 
-# 捕获中断信号
-trap "echo ''; echo '正在关闭服务...'; kill $BACKEND_PID $FRONTEND_PID 2>/dev/null; exit 0" INT TERM
+cleanup() {
+  echo ''
+  echo '正在关闭服务...'
+  kill $BACKEND_PID $FRONTEND_PID 2>/dev/null || true
+  exit 0
+}
+trap cleanup INT TERM
 
 wait

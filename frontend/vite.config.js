@@ -30,15 +30,18 @@ export default defineConfig({
     ]
   },
   server: {
+    // 默认监听所有网卡，便于手机/局域网设备访问开发服务器（API 经下方 proxy 转发到本机后端，
+    // 后端无需暴露到局域网）。如需仅本机访问：VITE_HOST=127.0.0.1 ./start.sh
+    host: process.env.VITE_HOST || '0.0.0.0',
     port: 3000,
     proxy: {
       '/api': {
-        target: 'http://localhost:18080',
+        target: 'http://127.0.0.1:18080',
         changeOrigin: true,
         ws: true // 转发 WebSocket 升级（/api/tts/ws 语音合成）
       },
       '/static': {
-        target: 'http://localhost:18080',
+        target: 'http://127.0.0.1:18080',
         changeOrigin: true
       }
     }

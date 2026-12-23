@@ -429,7 +429,7 @@ function goToPage(target) {
   applyPages()
   emitProgress()
 }
-function scrollToSection(index) {
+function scrollToSection(index, opts = {}) {
   const total = props.sections.length || 1
   const starts = sectionStartPages()
   const target = starts?.[index] ?? Math.round((index / total) * (pageCount.value - 1))
