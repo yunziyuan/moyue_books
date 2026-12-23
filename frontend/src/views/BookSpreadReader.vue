@@ -2,31 +2,28 @@
   <div ref="rootEl" class="book-spread-root" :style="{ '--page-w': pageWidth + 'px', '--page-h': pageHeight + 'px' }">
     <div class="book-pages">
       <template v-if="docUrl">
+        <div class="book-cover-frame" />
         <iframe
           ref="leftFrame"
-          class="book-page"
+          class="book-page left"
           :src="docUrl"
           sandbox="allow-same-origin"
           scrolling="no"
           @load="onFrameLoad('left')"
         />
-        <!-- 双栏之间只保留一条中线 -->
+        <!-- 书脊内凹阴影与中缝 -->
         <div class="book-spine" />
-        <div
-          v-show="flipping"
-          ref="flipSheet"
-          class="book-flip-sheet"
-          :style="flipStyle"
-        />
         <iframe
           ref="rightFrame"
-          class="book-page"
+          class="book-page right"
           :class="{ hidden: page + 1 >= pageCount }"
           :src="docUrl"
           sandbox="allow-same-origin"
           scrolling="no"
           @load="onFrameLoad('right')"
         />
+        <span class="book-page-num left">{{ page + 1 }}</span>
+        <span v-if="page + 1 < pageCount" class="book-page-num right">{{ page + 2 }}</span>
         <div v-if="page + 1 >= pageCount" class="book-end-page">完</div>
       </template>
     </div>
@@ -42,6 +39,7 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
+import { PageFlip } from 'page-flip'
 
 const props = defineProps({
   sections: { type: Array, required: true },
@@ -55,7 +53,7 @@ const emit = defineEmits(['progress', 'ready', 'selection', 'selection-clear', '
 
 const GAP = 0   // 双栏之间不留空隙，只用一条中线分隔
 const OUTER = 16
-const FLIP_MS = 460
+const FLIP_MS = 800
 
 const ANN_CSS = `
 .fr-ann { cursor: pointer; border-radius: 2px; }
@@ -69,7 +67,6 @@ const ANN_CSS = `
 const rootEl = ref(null)
 const leftFrame = ref(null)
 const rightFrame = ref(null)
-const flipSheet = ref(null)
 
 const loading = ref(true)
 const error = ref('')
@@ -79,7 +76,6 @@ const pageHeight = ref(600)
 const pageCount = ref(1)
 const page = ref(0)
 const flipping = ref(false)
-const flipStyle = ref({})
 
 let loadedFrames = 0
 let lastProgress = { index: props.initialIndex || 0, fraction: props.initialFraction || 0, totalFraction: 0 }
@@ -87,13 +83,24 @@ let resizeTimer = null
 let resizeObserver = null
 let loadGuardTimer = null
 let currentUrl = ''
-let pendingInitialRatio = null
+let cachedSectionStarts = null
+let framePageState = new WeakMap()
+let measureRaf = 0
+let measureRafNested = 0
+let measureGeneration = 0
+let queuedFlipDirection = 0
+let stFlip = null
+let stFlipHost = null
+let stFlipPages = []
+let stFlipFinish = null
 
 // 把所有章节正文合并到同一份文档：书页按整本书连续排版，左右页自然衔接
 async function buildDocument() {
   loading.value = true
   error.value = ''
   loadedFrames = 0
+  cachedSectionStarts = null
+  framePageState = new WeakMap()
 
   try {
     const sectionStyles = []
@@ -109,7 +116,7 @@ async function buildDocument() {
       return `<div class="book-section" data-index="${i}">${doc.body?.innerHTML || ''}</div>`
     }))
 
-    const html = `<!doctype html><html><head><meta charset="utf-8"><style>${props.fontCss}</style><style>${sectionStyles.join('\n')}</style></head><body>${bodies.join('')}</body></html>`
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style id="__book_font_style">${props.fontCss}</style><style>${sectionStyles.join('\n')}</style></head><body>${bodies.join('')}</body></html>`
     if (currentUrl) URL.revokeObjectURL(currentUrl)
     currentUrl = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
     docUrl.value = currentUrl
@@ -138,7 +145,7 @@ function pageCss() {
     }
     body {
       margin: 0 !important;
-      padding: 20px 0 !important;
+      padding: 20px 0 42px !important;
       width: ${w}px !important;
       height: ${h}px !important;
       column-width: ${w}px !important;
@@ -282,30 +289,40 @@ function bindDocEvents(frame) {
   })
 }
 
-function applyPage(frame, target) {
+function applyPage(frame, target, force = false) {
   const doc = frame?.contentDocument
   if (!doc?.body) return
   const max = Math.max(0, pageCount.value - 1)
   const p = Math.min(max, Math.max(0, target))
-  doc.body.scrollLeft = p * pageWidth.value
+  const width = pageWidth.value
+  const previous = framePageState.get(frame)
+  if (!force && previous?.doc === doc && previous.page === p && previous.width === width) return
+  doc.body.scrollLeft = p * width
+  framePageState.set(frame, { doc, page: p, width })
 }
 
-function applyPages() {
-  applyPage(leftFrame.value, page.value)
-  applyPage(rightFrame.value, page.value + 1)
+function applyPages(force = false) {
+  applyPage(leftFrame.value, page.value, force)
+  applyPage(rightFrame.value, page.value + 1, force)
 }
 
-// 章节在页流中的起始页（合并文档里每章都有 .book-section 包裹，可直接量位置）
-function sectionStartPages() {
-  const doc = leftFrame.value?.contentDocument
+function measureSectionStarts(doc) {
   if (!doc?.body) return null
   const bodyRect = doc.body.getBoundingClientRect()
+  const bodyScrollLeft = doc.body.scrollLeft
   const starts = []
   doc.querySelectorAll('.book-section').forEach(el => {
-    const x = el.getBoundingClientRect().left - bodyRect.left + doc.body.scrollLeft
+    const x = el.getBoundingClientRect().left - bodyRect.left + bodyScrollLeft
     starts.push(Math.max(0, Math.floor(x / pageWidth.value)))
   })
-  return starts.length ? starts : null
+  cachedSectionStarts = starts.length ? starts : null
+  return cachedSectionStarts
+}
+
+// 页码变化不会移动章节边界；只在排版、字号或批注变化后重新测量。
+function sectionStartPages() {
+  if (cachedSectionStarts) return cachedSectionStarts
+  return measureSectionStarts(leftFrame.value?.contentDocument)
 }
 
 function emitProgress() {
@@ -330,17 +347,30 @@ function emitProgress() {
   emit('progress', lastProgress)
 }
 
+function cancelMeasure() {
+  measureGeneration++
+  cancelAnimationFrame(measureRaf)
+  cancelAnimationFrame(measureRafNested)
+  measureRaf = 0
+  measureRafNested = 0
+}
+
 function measurePages(preserveRatio = false) {
   const doc = leftFrame.value?.contentDocument
   if (!doc?.body) return
+  cancelMeasure()
+  const generation = measureGeneration
   const oldRatio = pageCount.value > 1 ? page.value / (pageCount.value - 1) : 0
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  cachedSectionStarts = null
+  const run = () => {
+    if (generation !== measureGeneration || doc !== leftFrame.value?.contentDocument) return
+    // 所有布局读取集中在同一帧，后续翻页只消费缓存，不再触碰全书几何信息。
     const sw = doc.body.scrollWidth || pageWidth.value
     pageCount.value = Math.max(1, Math.round(sw / pageWidth.value))
+    const starts = measureSectionStarts(doc)
     const total = props.sections.length || 1
-    let ratio = preserveRatio ? oldRatio : pendingInitialRatio
+    let ratio = preserveRatio ? oldRatio : null
     if (ratio == null) {
-      const starts = sectionStartPages()
       const idx = Math.min(total - 1, Math.max(0, props.initialIndex || 0))
       const start = starts?.[idx] ?? Math.round((idx / total) * (pageCount.value - 1))
       const end = starts?.[idx + 1] ?? pageCount.value
@@ -348,16 +378,20 @@ function measurePages(preserveRatio = false) {
       ratio = (start + (props.initialFraction || 0) * (span - 1)) / Math.max(1, pageCount.value - 1)
     }
     ratio = Math.min(1, Math.max(0, ratio))
-    pendingInitialRatio = null
     page.value = Math.min(pageCount.value - 1, Math.round(ratio * (pageCount.value - 1)))
-    applyPages()
+    applyPages(true)
+    initStFlip()
     emitProgress()
-  }))
+  }
+  measureRaf = requestAnimationFrame(() => {
+    measureRafNested = requestAnimationFrame(run)
+  })
 }
 
 function onFrameLoad(side) {
   const frame = side === 'left' ? leftFrame.value : rightFrame.value
   nextTick(() => {
+    updateFontCss(frame)
     injectPageCss(frame)
     applyAllAnnotations(frame)
     bindDocEvents(frame)
@@ -374,24 +408,94 @@ function onFrameLoad(side) {
   })
 }
 
-function waitFlipDone() {
+// StPageFlip 只负责 4 张空白书页的卷曲、折叠和阴影；真正正文仍在底层两个 iframe 中滚动。
+function initStFlip() {
+  if (stFlip || !rootEl.value || pageWidth.value <= 0 || pageHeight.value <= 0) return
+  const host = document.createElement('div')
+  host.className = 'book-stflip-host'
+  stFlipPages = Array.from({ length: 4 }, () => {
+    const el = document.createElement('div')
+    el.className = 'book-stflip-page'
+    return el
+  })
+  host.append(...stFlipPages)
+  rootEl.value.appendChild(host)
+  stFlipHost = host
+
+  stFlip = new PageFlip(host, {
+    width: pageWidth.value,
+    height: pageHeight.value,
+    size: 'stretch',
+    minWidth: pageWidth.value,
+    maxWidth: pageWidth.value,
+    minHeight: pageHeight.value,
+    maxHeight: pageHeight.value,
+    autoSize: false,
+    usePortrait: false,
+    showCover: false,
+    flippingTime: FLIP_MS,
+    drawShadow: true,
+    maxShadowOpacity: 0.5,
+    useMouseEvents: false,
+    showPageCorners: false,
+    disableFlipByClick: true,
+    startPage: 0,
+    startZIndex: 10,
+  })
+  stFlip.on('changeState', e => {
+    if (e.data === 'read' && stFlipFinish) stFlipFinish()
+  })
+  stFlip.loadFromHTML(stFlipPages)
+}
+
+function updateStFlipSize() {
+  if (!stFlip) return
+  const setting = stFlip.getSettings()
+  setting.width = setting.minWidth = setting.maxWidth = pageWidth.value
+  setting.height = setting.minHeight = setting.maxHeight = pageHeight.value
+  stFlip.update()
+}
+
+function runStFlip(next) {
+  initStFlip()
+  if (!stFlip || !stFlipHost) return Promise.resolve()
   return new Promise(resolve => {
     let done = false
     const finish = () => {
       if (done) return
       done = true
-      flipSheet.value?.removeEventListener('transitionend', finish)
+      clearTimeout(timer)
+      stFlipFinish = null
       resolve()
     }
-    flipSheet.value?.addEventListener('transitionend', finish)
-    setTimeout(finish, FLIP_MS + 120)
+    const timer = setTimeout(finish, FLIP_MS + 500)
+    stFlipFinish = finish
+    try {
+      // 4 页构成两个可翻的跨页：下一页从第 1 跨页向前翻，上一页从第 2 跨页向后翻。
+      stFlip.turnToPage(next ? 0 : 1)
+      stFlipPages[next ? 2 : 1].classList.add('is-flipping-page')
+      stFlipHost.style.visibility = 'visible'
+      if (next) stFlip.flipNext('bottom')
+      else stFlip.flipPrev('bottom')
+    } catch { finish() }
   })
 }
 
+function cleanupStFlip() {
+  stFlipPages.forEach(el => el.classList.remove('is-flipping-page'))
+  if (stFlipHost) stFlipHost.style.visibility = 'hidden'
+  stFlipFinish = null
+}
+
 async function pageFlip(direction) {
-  if (flipping.value || loading.value || error.value) return
-  const maxPage = pageCount.value - 1
   const next = direction > 0
+  if (flipping.value) {
+    // 只保留最近一次方向，连续按键不再被静默丢弃，也不会积压无限任务。
+    queuedFlipDirection = next ? 1 : -1
+    return
+  }
+  if (loading.value || error.value) return
+  const maxPage = pageCount.value - 1
   const oldPage = page.value
   // 一次翻整组双栏：左栏不再重复显示刚才右栏的内容
   if (next && oldPage + 2 > maxPage) return
@@ -404,22 +508,19 @@ async function pageFlip(direction) {
   // 翻页纸下方先备好目标页：下一组先换右栏，上一组先换左栏
   applyPage(next ? rightFrame.value : leftFrame.value, next ? targetRight : targetLeft)
 
-  const base = next
-    ? { left: '50%', transformOrigin: 'left center' }
-    : { left: 'calc(50% - var(--page-w))', transformOrigin: 'right center' }
-  flipStyle.value = { ...base, transform: 'rotateY(0deg)' }
-  await nextTick()
-  // 强制回流，保证起始变换先落地再开始动画
-  void flipSheet.value?.offsetWidth
-  flipStyle.value = { ...base, transform: next ? 'rotateY(-180deg)' : 'rotateY(180deg)' }
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  if (!reduceMotion) await runStFlip(next)
+  if (!rootEl.value) return
 
-  await waitFlipDone()
   applyPage(next ? leftFrame.value : rightFrame.value, next ? targetLeft : targetRight)
   page.value = targetLeft
   flipping.value = false
-  flipStyle.value = { ...base, transform: 'rotateY(0deg)' }
-  applyPages()
+  cleanupStFlip()
   emitProgress()
+
+  const queued = queuedFlipDirection
+  queuedFlipDirection = 0
+  if (queued) requestAnimationFrame(() => { if (rootEl.value) pageFlip(queued) })
 }
 
 function goToPage(target) {
@@ -461,6 +562,7 @@ function clearSelection() {
 function applyAnnotation(ann) {
   applyAnnotationToFrame(leftFrame.value, ann)
   applyAnnotationToFrame(rightFrame.value, ann)
+  measurePages(true)
   return true
 }
 function removeAnnotation(id) {
@@ -468,18 +570,34 @@ function removeAnnotation(id) {
     const doc = frame?.contentDocument
     doc?.querySelectorAll(`.fr-ann[data-id="${id}"]`).forEach(el => el.replaceWith(...el.childNodes))
   }
+  measurePages(true)
 }
 function scrollToAnnotation() {}
 
-watch(() => props.fontCss, async () => {
-  pendingInitialRatio = pageCount.value > 1 ? page.value / (pageCount.value - 1) : 0
-  await buildDocument()
+function updateFontCss(frame) {
+  const doc = frame?.contentDocument
+  if (!doc?.head) return
+  let style = doc.getElementById('__book_font_style')
+  if (!style) {
+    style = doc.createElement('style')
+    style.id = '__book_font_style'
+    doc.head.insertBefore(style, doc.head.firstChild)
+  }
+  style.textContent = props.fontCss
+}
+
+watch(() => props.fontCss, () => {
+  // 字号、行距和字体只更新两个 style 节点，不再重新抓取、解析并加载整本书。
+  updateFontCss(leftFrame.value)
+  updateFontCss(rightFrame.value)
+  if (!loading.value) measurePages(true)
 })
 
 watch(() => props.annotations, () => {
   if (loading.value) return
   applyAllAnnotations(leftFrame.value)
   applyAllAnnotations(rightFrame.value)
+  measurePages(true)
 }, { deep: true })
 
 onMounted(async () => {
@@ -505,6 +623,7 @@ onMounted(async () => {
       clearTimeout(resizeTimer)
       resizeTimer = setTimeout(() => {
         measureGeometry()
+        updateStFlipSize()
         injectPageCss(leftFrame.value)
         injectPageCss(rightFrame.value)
         measurePages(true)
@@ -517,6 +636,19 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearTimeout(resizeTimer)
   clearTimeout(loadGuardTimer)
+  cancelMeasure()
+  queuedFlipDirection = 0
+  cleanupStFlip()
+  if (stFlip) {
+    const render = stFlip.getRender()
+    const draw = render.render.bind(render)
+    stFlip.destroy()
+    // 库的渲染循环不会自行停止，销毁后令其空转，不再访问已移除的 DOM。
+    render.render = () => { if (stFlip) draw(performance.now()) }
+    stFlip = null
+    stFlipHost = null
+    stFlipPages = []
+  }
   resizeObserver?.disconnect()
   if (currentUrl) URL.revokeObjectURL(currentUrl)
   for (const sec of props.sections) {
@@ -553,27 +685,76 @@ defineExpose({
   gap: 0;
   perspective: 2200px;
   position: relative;
+  isolation: isolate;
+}
+/* 整本摊开书籍的浅色外框与柔和投影 */
+.book-cover-frame {
+  position: absolute;
+  left: calc(50% - var(--page-w) - 12px);
+  top: 4px;
+  width: calc(var(--page-w) * 2 + 24px);
+  height: calc(var(--page-h) + 24px);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--cr-paper, #fdfaf3) 92%, #d4d4d8);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08),
+    inset 0 0 0 1px rgba(15, 23, 42, 0.06);
+  pointer-events: none;
 }
 .book-page {
+  position: relative;
+  z-index: 1;
   width: var(--page-w);
   height: var(--page-h);
   border: 0;
   background: var(--cr-paper, #fdfaf3);
   display: block;
   flex: 0 0 auto;
+  contain: layout paint;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
 }
+.book-page.left { border-radius: 10px 0 0 10px; }
+.book-page.right { border-radius: 0 10px 10px 0; }
 .book-page.hidden { visibility: hidden; }
-/* 双栏之间只有一条中线，不再留空隙或投影 */
+/* 书脊凹槽：两侧渐变 + 中线 */
 .book-spine {
   position: absolute;
-  left: 50%;
+  left: calc(50% - 18px);
   top: 16px;
-  width: 1px;
+  width: 36px;
   height: var(--page-h);
-  background: color-mix(in srgb, var(--el-text-color-primary, #1f2937) 14%, transparent);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.03) 22%,
+    rgba(0, 0, 0, 0.10) 44%,
+    rgba(0, 0, 0, 0.18) 50%,
+    rgba(0, 0, 0, 0.10) 56%,
+    rgba(0, 0, 0, 0.03) 78%,
+    transparent 100%
+  );
   z-index: 6;
   pointer-events: none;
 }
+.book-spine::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(0, 0, 0, 0.16);
+}
+.book-page-num {
+  position: absolute;
+  bottom: 30px;
+  z-index: 4;
+  color: color-mix(in srgb, var(--el-text-color-primary, #1f2937) 52%, transparent);
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+}
+.book-page-num.left { left: calc(50% - var(--page-w) + 24px); }
+.book-page-num.right { right: calc(50% - var(--page-w) + 24px); }
 .book-end-page {
   position: absolute;
   left: 50%;
@@ -584,15 +765,36 @@ defineExpose({
   color: #94a3b8;
   font-size: 13px;
   letter-spacing: 4px;
+  z-index: 4;
   pointer-events: none;
 }
-.book-flip-sheet {
+:deep(.book-stflip-host) {
   position: absolute;
+  left: calc(50% - var(--page-w));
   top: 16px;
-  width: var(--page-w);
+  width: calc(var(--page-w) * 2);
   height: var(--page-h);
-  z-index: 5;
-  background: var(--cr-paper, #fdfaf3);
+  z-index: 8;
+  visibility: hidden;
+  pointer-events: none;
+}
+:deep(.book-stflip-host .stf__wrapper) {
+  position: absolute;
+  inset: 0;
+  padding-bottom: 0 !important;
+}
+:deep(.book-stflip-host .stf__block) {
+  position: absolute;
+  inset: 0;
+  perspective: 2200px;
+}
+/* 静态页与底层页透明，直接透出 iframe 正文；仅翻动的那一张显示纸张与纹理。 */
+:deep(.book-stflip-host .stf__item) {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+:deep(.book-stflip-host .stf__item.is-flipping-page) {
+  background: var(--cr-paper, #fdfaf3) !important;
   background-image: repeating-linear-gradient(
     to bottom,
     transparent 0,
@@ -600,10 +802,6 @@ defineExpose({
     rgba(120, 120, 120, 0.06) 28px,
     transparent 29px
   );
-  box-shadow: 0 2px 18px rgba(0, 0, 0, 0.22);
-  transform-style: preserve-3d;
-  /* 翻到 180° 时仍需用纸背遮住换页瞬间，不能隐藏背面 */
-  transition: transform 0.46s cubic-bezier(0.22, 0.61, 0.36, 1);
-  pointer-events: none;
+  box-shadow: 0 1px 12px rgba(0, 0, 0, 0.2) !important;
 }
 </style>

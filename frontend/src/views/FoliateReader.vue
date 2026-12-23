@@ -948,13 +948,27 @@ const sectionToTocLabel = computed(() => {
   return map
 })
 
+const tocFractionsBySection = computed(() => {
+  const map = new Map()
+  for (const anchor of tocFractions.value) {
+    const list = map.get(anchor.index)
+    if (list) list.push(anchor)
+    else map.set(anchor.index, [anchor])
+  }
+  return map
+})
+
 // 当前章节标题：优先用目录锚点在章节内的比例反查，解决单个 XHTML 含多条目录时标题错位
 function updateChapterTitle(idx, fraction = 0) {
   currentChapterIndex.value = idx
-  const candidates = tocFractions.value.filter(
-    a => a.index === idx && a.sectionFraction <= fraction + 0.02
-  )
-  let label = candidates.length ? candidates[candidates.length - 1].label : ''
+  const candidates = tocFractionsBySection.value.get(idx) || []
+  let label = ''
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    if (candidates[i].sectionFraction <= fraction + 0.02) {
+      label = candidates[i].label
+      break
+    }
+  }
   if (!label) label = sectionToTocLabel.value.get(idx) || sectionToTocLabel.value.get(idx - 1) || ''
   currentChapterTitle.value = label || `第 ${idx + 1} 节`
 }
