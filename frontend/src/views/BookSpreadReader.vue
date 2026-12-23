@@ -32,10 +32,10 @@
               <iframe
                 ref="turnFrontFrame"
                 class="turn-iframe"
-                :src="docUrl"
+                :src="leafUrl || undefined"
                 sandbox="allow-same-origin"
                 scrolling="no"
-                @load="onTurnFrameLoad"
+                @load="onTurnFrameLoad('front')"
               />
               <div class="turn-face-shade" />
             </div>
@@ -43,10 +43,10 @@
               <iframe
                 ref="turnBackFrame"
                 class="turn-iframe"
-                :src="docUrl"
+                :src="leafUrl || undefined"
                 sandbox="allow-same-origin"
                 scrolling="no"
-                @load="onTurnFrameLoad"
+                @load="onTurnFrameLoad('back')"
               />
               <div class="turn-face-shade" />
             </div>
@@ -106,6 +106,7 @@ const turnBackFrame = ref(null)
 const loading = ref(true)
 const error = ref('')
 const docUrl = ref('')
+const leafUrl = ref('')   // 翻页书叶的两个 iframe 延迟到空闲时再加载，避免首屏同时解析 4 份整书
 const pageWidth = ref(400)
 const pageHeight = ref(600)
 const pageLeft = ref(0)
@@ -147,8 +148,98 @@ let measureGeneration = 0
 let queuedFlipDirection = 0
 let turnRaf = 0
 let turnFinish = null
+let leafWarmTimer = null
+let leafWarmHandle = null
 
-// 把所有章节正文合并到同一份文档：书页按整本书连续排版，左右页自然衔接
+// 渐进式加载：整书按章节分批解析并追加到 iframe body 末尾。
+// CSS 多列布局下，末尾追加不会改变已有章节的列位置，因此当前页始终稳定。
+const INITIAL_SECTIONS = 8      // 首屏只排版前 8 章（约 150–300KB），其余空闲时按批追加
+const parsedSections = new Map()  // section index -> { styles, body }
+const parsePromises = new Map()   // section index -> Promise
+let initialSectionCount = 0
+let loadedSectionCount = 0
+let appendBusy = false
+let appendTail = Promise.resolve()
+let appendStopped = false
+let appendIdleHandle = null
+let appendTimer = null
+let initialReady = false
+
+// 剥离 EPUB 内的可执行内容：iframe 仅允许 same-origin、不含 allow-scripts，
+// 直接保留 <script> 会触发 "Blocked script execution ... in a sandboxed frame" 报错，也有 XSS 风险。
+// <template> 的内容在独立 DocumentFragment 中，querySelectorAll 不会遍历，需递归处理。
+function sanitizeRoot(root) {
+  for (const el of root.querySelectorAll('script, iframe, object, embed, applet, link, meta, base')) {
+    el.remove()
+  }
+  for (const el of root.querySelectorAll('*')) {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase()
+      const value = attr.value.replace(/[\s\u0000-\u001f]/g, '').toLowerCase()
+      if (name.startsWith('on') || ((name === 'href' || name === 'src' || name === 'xlink:href') && value.startsWith('javascript:'))) {
+        el.removeAttribute(attr.name)
+      }
+    }
+  }
+  for (const tpl of root.querySelectorAll('template')) {
+    if (tpl.content) sanitizeRoot(tpl.content)
+  }
+}
+
+// 字符串级兜底：清除 DOM 解析/序列化后可能残留的 script 标签
+function stripScripts(html) {
+  return html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '').replace(/<script\b[^>]*\/?>/gi, '')
+}
+
+// 构建时给「叶子 div」打标记，替代运行期昂贵的 div:not(:has(...)) 选择器
+function tagLeafDivs(doc) {
+  const BLOCK = 'div, p, ul, ol, table, blockquote, h1, h2, h3, h4, h5, h6'
+  for (const el of doc.querySelectorAll('div')) {
+    if (!el.querySelector(BLOCK)) el.classList.add('fr-leaf')
+    if (el.children.length === 1 && el.firstElementChild.tagName === 'BR') el.classList.add('fr-br')
+  }
+}
+
+// 惰性解析单个章节并缓存，供首屏与后续增量追加复用
+function parseSection(i) {
+  if (parsedSections.has(i)) return Promise.resolve(parsedSections.get(i))
+  if (parsePromises.has(i)) return parsePromises.get(i)
+  const p = (async () => {
+    const sec = props.sections[i]
+    const src = await sec.load()
+    const html = await fetch(src).then(r => r.text())
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    sanitizeRoot(doc)
+    const styles = Array.from(doc.querySelectorAll('style'))
+      .map(s => s.textContent || '')
+      .filter(Boolean)
+      .join('\n')
+    for (const s of doc.querySelectorAll('style')) s.remove()
+    tagLeafDivs(doc)
+    return {
+      i,
+      styles: stripScripts(styles),
+      body: stripScripts(`<div class="book-section" data-index="${i}">${doc.body?.innerHTML || ''}</div>`),
+    }
+  })()
+  parsePromises.set(i, p)
+  return p.then(res => { parsedSections.set(i, res); return res })
+}
+
+function buildInitialHtml(count) {
+  const styles = []
+  const bodies = []
+  for (let i = 0; i < count; i++) {
+    const sec = parsedSections.get(i)
+    if (!sec) continue
+    if (sec.styles) styles.push(sec.styles)
+    bodies.push(sec.body)
+  }
+  return stripScripts(`<!doctype html><html><head><meta charset="utf-8"><style id="__book_font_style">${readerFontCss()}</style><style id="__book_section_styles">${styles.join('\n')}</style></head><body>${bodies.join('')}</body></html>`)
+}
+
+// 首屏只排版前若干章，其余章节在空闲时按批追加到 iframe body 末尾。
+// CSS 多列布局下，末尾追加不会改变已有章节的列位置，因此当前页与章节起点始终稳定。
 async function buildDocument() {
   loading.value = true
   error.value = ''
@@ -157,22 +248,30 @@ async function buildDocument() {
   pendingTurnCols = null
   cachedSectionStarts = null
   framePageState = new WeakMap()
+  leafUrl.value = ''
+  parsedSections.clear()
+  parsePromises.clear()
+  appendStopped = false
+  initialSectionCount = 0
+  loadedSectionCount = 0
+  initialReady = false
+  clearTimeout(leafWarmTimer)
+  clearTimeout(appendTimer)
+  if (leafWarmHandle != null && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(leafWarmHandle)
+    leafWarmHandle = null
+  }
+  if (appendIdleHandle != null && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(appendIdleHandle)
+    appendIdleHandle = null
+  }
 
   try {
-    const sectionStyles = []
-    const bodies = await Promise.all(props.sections.map(async (sec, i) => {
-      const src = await sec.load()
-      const html = await fetch(src).then(r => r.text())
-      const doc = new DOMParser().parseFromString(html, 'text/html')
-      const styles = Array.from(doc.querySelectorAll('style'))
-        .map(s => s.textContent || '')
-        .filter(Boolean)
-        .join('\n')
-      if (styles) sectionStyles.push(styles)
-      return `<div class="book-section" data-index="${i}">${doc.body?.innerHTML || ''}</div>`
-    }))
-
-    const html = `<!doctype html><html><head><meta charset="utf-8"><style id="__book_font_style">${props.fontCss}</style><style>${sectionStyles.join('\n')}</style></head><body>${bodies.join('')}</body></html>`
+    const firstCount = Math.min(props.sections.length, INITIAL_SECTIONS)
+    for (let i = 0; i < firstCount; i++) await parseSection(i)
+    initialSectionCount = firstCount
+    loadedSectionCount = firstCount
+    const html = buildInitialHtml(firstCount)
     if (currentUrl) URL.revokeObjectURL(currentUrl)
     currentUrl = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
     docUrl.value = currentUrl
@@ -180,6 +279,134 @@ async function buildDocument() {
     console.warn('[BookSpreadReader] build document failed', e)
     error.value = '书页排版失败，请重试'
     loading.value = false
+  }
+}
+
+// 把某个 iframe 同步到已加载章节数（追加缺失章节的样式与正文，并补上对应批注）
+function syncFrameTo(frame, targetTo) {
+  const doc = frame?.contentDocument
+  if (!doc?.body || !doc.__bookReady) return
+  if (doc.__loadedSections == null) doc.__loadedSections = initialSectionCount
+  const start = doc.__loadedSections
+  if (start >= targetTo) return
+  const slice = []
+  for (let i = start; i < targetTo; i++) {
+    const s = parsedSections.get(i)
+    if (!s) return  // 尚未解析完，留待下次同步
+    slice.push(s)
+  }
+  const css = slice.map(s => s.styles).filter(Boolean).join('\n')
+  if (css) {
+    let sel = doc.getElementById('__book_section_styles')
+    if (!sel) { sel = doc.createElement('style'); sel.id = '__book_section_styles'; doc.head?.appendChild(sel) }
+    sel.appendChild(doc.createTextNode('\n' + css))
+  }
+  doc.body.insertAdjacentHTML('beforeend', slice.map(s => s.body).join(''))
+  doc.__loadedSections = targetTo
+  for (const ann of props.annotations || []) {
+    let pos = null
+    try { pos = JSON.parse(ann.position || '{}') } catch { /* noop */ }
+    if (pos?.kind === 'cr' && pos.index >= start && pos.index < targetTo) {
+      applyAnnotationToFrame(frame, ann)
+    }
+  }
+}
+
+function syncAllFrames(targetTo) {
+  for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
+    syncFrameTo(frame, targetTo)
+  }
+}
+
+// 串行追加一批章节：每章解析后让出主线程，避免大书长时间卡顿
+function enqueueAppend(count) {
+  appendTail = appendTail.then(() => appendBatch(count)).catch(() => {})
+  return appendTail
+}
+
+async function appendBatch(count) {
+  if (appendStopped || !rootEl.value) return
+  const from = loadedSectionCount
+  const to = Math.min(props.sections.length, from + count)
+  if (to <= from) return
+  for (let i = from; i < to; i++) {
+    if (appendStopped || !rootEl.value) return
+    await parseSection(i)
+    await new Promise(r => setTimeout(r, 0))
+  }
+  if (appendStopped || !rootEl.value) return
+  loadedSectionCount = to
+  syncAllFrames(to)
+  const doc = leftFrame.value?.contentDocument
+  if (doc?.body) {
+    // 仅测量新增章节的起点，已有章节列位置不变；同步更新总页数
+    if (!cachedSectionStarts) measureSectionStarts(doc)
+    const bodyRect = doc.body.getBoundingClientRect()
+    const bodyScrollLeft = doc.body.scrollLeft
+    for (let i = from; i < to; i++) {
+      const el = doc.querySelector(`.book-section[data-index="${i}"]`)
+      if (!el) continue
+      const x = el.getBoundingClientRect().left - bodyRect.left + bodyScrollLeft
+      cachedSectionStarts[i] = Math.max(0, Math.floor(x / pageWidth.value))
+    }
+    pageCount.value = Math.max(1, Math.round((doc.body.scrollWidth || pageWidth.value) / pageWidth.value))
+  }
+}
+
+// 按需加载：确保加载至 index 章（含少量缓冲），供目录/进度/TTS 跳转及翻到已加载末尾时使用
+async function ensureSectionsUpTo(index) {
+  const target = Math.min(props.sections.length, index + 3)
+  while (loadedSectionCount < target && !appendStopped && rootEl.value) {
+    await enqueueAppend(Math.min(8, target - loadedSectionCount))
+  }
+}
+
+function scheduleIdleAppend() {
+  if (appendStopped || loadedSectionCount >= props.sections.length || !rootEl.value) return
+  clearTimeout(appendTimer)
+  if (appendIdleHandle != null && typeof cancelIdleCallback === 'function') cancelIdleCallback(appendIdleHandle)
+  const run = () => {
+    appendIdleHandle = null
+    appendTimer = null
+    if (appendStopped || !rootEl.value || flipping.value || loading.value) return
+    const remaining = props.sections.length - loadedSectionCount
+    if (remaining <= 0) return
+    enqueueAppend(Math.min(4, remaining)).then(() => {
+      if (!appendStopped && loadedSectionCount < props.sections.length) scheduleIdleAppend()
+    })
+  }
+  if (typeof requestIdleCallback === 'function') {
+    appendIdleHandle = requestIdleCallback(run, { timeout: 1200 })
+  } else {
+    appendTimer = setTimeout(run, 200)
+  }
+}
+
+async function finishInitialLoad() {
+  if (initialReady || !rootEl.value) return
+  initialReady = true
+  clearTimeout(loadGuardTimer)
+  emit('progress', lastProgress)
+  const restoreIdx = Math.min(props.sections.length - 1, Math.max(0, props.initialIndex || 0))
+  if (restoreIdx >= loadedSectionCount) {
+    await ensureSectionsUpTo(restoreIdx)
+    if (!rootEl.value) return
+  }
+  measurePages()
+  loading.value = false
+  emit('ready')
+  warmLeafFrames()
+  scheduleIdleAppend()
+}
+
+// 首屏两张静态页排版完成后，利用浏览器空闲时间预热翻页书叶，避免首次翻页等待
+function warmLeafFrames() {
+  if (leafUrl.value || !currentUrl) return
+  const load = () => { if (rootEl.value && !leafUrl.value) leafUrl.value = currentUrl }
+  if (typeof requestIdleCallback === 'function') {
+    leafWarmHandle = requestIdleCallback(load, { timeout: 2500 })
+  } else {
+    leafWarmTimer = setTimeout(load, 800)
   }
 }
 
@@ -223,8 +450,8 @@ function pageCss() {
     body::-webkit-scrollbar { display: none !important; }
     .book-section { padding: 0; }
     ${ANN_CSS}
-    /* 纸质书排版：段首缩进、引文斜体、题注弱化 */
-    p, li, dd, div:not(:has(div, p, ul, ol, table, blockquote, h1, h2, h3, h4, h5, h6)) {
+    /* 纸质书排版：叶子 div 在构建时已打 .fr-leaf，避免运行期 :has() 全树匹配 */
+    p, li, dd, div.fr-leaf {
       text-indent: 1.15em !important;
     }
     h1, h2, h3, h4, h5, h6, blockquote, cite, figcaption, caption {
@@ -266,8 +493,12 @@ function injectPageCss(frame) {
   }
 }
 
-function findTextRange(root, text, matchIndex = 0) {
-  if (!text) return null
+// 每个 section 的文本节点索引只构建一次，供全部批注复用（否则批注数 × 全文遍历 × 4 iframe）
+const textIndexCache = new WeakMap()
+
+function getTextIndex(root) {
+  let idx = textIndexCache.get(root)
+  if (idx) return idx
   const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const nodes = []
   let node, full = ''
@@ -275,6 +506,14 @@ function findTextRange(root, text, matchIndex = 0) {
     nodes.push({ node, start: full.length })
     full += node.textContent
   }
+  idx = { nodes, full }
+  textIndexCache.set(root, idx)
+  return idx
+}
+
+function findTextRange(root, text, matchIndex = 0) {
+  if (!text) return null
+  const { nodes, full } = getTextIndex(root)
   let from = 0, found = -1
   for (let i = 0; i <= matchIndex; i++) {
     found = full.indexOf(text, from)
@@ -334,6 +573,8 @@ function applyAnnotationToFrame(frame, ann) {
       range.insertNode(span)
     }
   } catch { /* noop */ }
+  // 批注插入/拆分了文本节点，使该 section 的文本索引失效
+  textIndexCache.delete(section)
 }
 
 function applyAllAnnotations(frame) {
@@ -472,30 +713,26 @@ function measurePages(preserveRatio = false) {
 function onFrameLoad(side) {
   const frame = side === 'left' ? leftFrame.value : rightFrame.value
   nextTick(() => {
+    if (frame?.contentDocument) frame.contentDocument.__bookReady = true
     updateFontCss(frame)
     injectPageCss(frame)
     applyAllAnnotations(frame)
     bindDocEvents(frame)
     applyPage(frame, side === 'left' ? page.value : page.value + 1)
     loadedFrames++
-    if (loadedFrames >= 2) {
-      clearTimeout(loadGuardTimer)
-      // 先把恢复出的锚点同步给外壳，避免测量完成前的 0% 覆盖本地进度
-      emit('progress', lastProgress)
-      measurePages()
-      loading.value = false
-      emit('ready')
-    }
+    if (loadedFrames >= 2) finishInitialLoad()
   })
 }
 
-function onTurnFrameLoad() {
+function onTurnFrameLoad(side) {
   nextTick(() => {
-    for (const frame of [turnFrontFrame.value, turnBackFrame.value]) {
-      updateFontCss(frame)
-      injectPageCss(frame)
-      applyAllAnnotations(frame)
-    }
+    const frame = side === 'front' ? turnFrontFrame.value : turnBackFrame.value
+    if (frame?.contentDocument) frame.contentDocument.__bookReady = true
+    updateFontCss(frame)
+    injectPageCss(frame)
+    // 书叶 iframe 加载的是首屏 blob，需要补齐首屏之后追加的章节
+    syncFrameTo(frame, loadedSectionCount)
+    applyAllAnnotations(frame)
     turnLoadedFrames++
     if (pendingTurnCols) {
       applyPage(turnFrontFrame.value, pendingTurnCols.front, true)
@@ -565,6 +802,11 @@ async function pageFlip(direction) {
     return
   }
   if (loading.value || error.value) return
+  // 翻到最后几页时先按需补齐后续章节，让渐进加载对翻页无感
+  if (next && pageCount.value - 1 - page.value <= 6 && loadedSectionCount < props.sections.length) {
+    await ensureSectionsUpTo(loadedSectionCount + 4)
+    if (!rootEl.value) return
+  }
   const maxPage = pageCount.value - 1
   const oldPage = page.value
   // 一次翻整组双栏：左栏不再重复显示刚才右栏的内容
@@ -579,8 +821,8 @@ async function pageFlip(direction) {
   const frontCol = next ? oldPage + 1 : oldPage
   const backCol = next ? targetLeft : targetRight
   pendingTurnCols = { front: frontCol, back: backCol }
-  applyPage(turnFrontFrame.value, frontCol, true)
-  applyPage(turnBackFrame.value, backCol, true)
+  applyPage(turnFrontFrame.value, frontCol)
+  applyPage(turnBackFrame.value, backCol)
   // 书叶下方的静态页先备好"被掀起后露出"的那一栏
   applyPage(next ? rightFrame.value : leftFrame.value, next ? targetRight : targetLeft)
 
@@ -588,18 +830,19 @@ async function pageFlip(direction) {
   setTurnVars(0, 0)
   await nextTick()
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  if (!reduceMotion && turnLoadedFrames < 2) {
+    // 用户翻页早于空闲预热：立即开始加载书叶，最多等 1.5s，超时则直接切页不卡住交互
+    if (!leafUrl.value) leafUrl.value = currentUrl
+    const deadline = performance.now() + 1500
+    while (turnLoadedFrames < 2 && performance.now() < deadline && rootEl.value) {
+      await new Promise(r => setTimeout(r, 40))
+    }
+  }
   if (!reduceMotion && turnLoadedFrames >= 2) {
+    applyPage(turnFrontFrame.value, frontCol)
+    applyPage(turnBackFrame.value, backCol)
     turnActive.value = true
     await runTurnAnimation(next)
-  } else if (!reduceMotion) {
-    // 极少数情况下翻页 iframe 尚未 load 完：等一帧再显示，避免闪出空白书叶
-    await new Promise(r => setTimeout(r, 120))
-    if (turnLoadedFrames >= 2) {
-      applyPage(turnFrontFrame.value, frontCol, true)
-      applyPage(turnBackFrame.value, backCol, true)
-      turnActive.value = true
-      await runTurnAnimation(next)
-    }
   }
   if (!rootEl.value) return
 
@@ -612,6 +855,7 @@ async function pageFlip(direction) {
   const queued = queuedFlipDirection
   queuedFlipDirection = 0
   if (queued) requestAnimationFrame(() => { if (rootEl.value) pageFlip(queued) })
+  else scheduleIdleAppend()
 }
 
 function goToPage(target) {
@@ -621,14 +865,27 @@ function goToPage(target) {
   applyPages()
   emitProgress()
 }
-function scrollToSection(index, opts = {}) {
+async function scrollToSection(index, opts = {}) {
+  if (loading.value || !pageCount.value) return
+  await ensureSectionsUpTo(index)
+  if (!rootEl.value) return
   const total = props.sections.length || 1
   const starts = sectionStartPages()
   const target = starts?.[index] ?? Math.round((index / total) * (pageCount.value - 1))
   goToPage(target)
 }
-function scrollToFraction(fraction) {
-  goToPage(Math.round((fraction || 0) * (pageCount.value - 1)))
+async function scrollToFraction(fraction) {
+  if (loading.value || !pageCount.value) return
+  // 进度条是按全书章节比例映射的，先补到目标章节再换算列号
+  const total = props.sections.length || 1
+  const idx = Math.min(total - 1, Math.max(0, Math.floor((fraction || 0) * total)))
+  await ensureSectionsUpTo(idx)
+  if (!rootEl.value) return
+  const starts = sectionStartPages()
+  const start = starts?.[idx] ?? Math.round((idx / total) * (pageCount.value - 1))
+  const next = starts?.[idx + 1] ?? pageCount.value
+  const within = (fraction || 0) * total - idx
+  goToPage(Math.round(start + within * Math.max(0, next - start)))
 }
 
 // 以下接口与 ScrollContinuousReader 对齐，供外壳的目录/进度/朗读逻辑统一调用
@@ -638,8 +895,8 @@ function clearSentenceHighlight() {}
 function resetSentenceSearch() {}
 function scrollHighlightedIntoView() {}
 function highlightSentence() {}
-async function loadSection() {}
-function isSectionLoaded() { return true }
+async function loadSection(index) { await ensureSectionsUpTo(index) }
+function isSectionLoaded(index) { return index < loadedSectionCount }
 function getSectionText(index) {
   const doc = leftFrame.value?.contentDocument
   return doc?.querySelector(`.book-section[data-index="${index}"]`)?.innerText || ''
@@ -660,11 +917,23 @@ function applyAnnotation(ann) {
 function removeAnnotation(id) {
   for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
     const doc = frame?.contentDocument
-    doc?.querySelectorAll(`.fr-ann[data-id="${id}"]`).forEach(el => el.replaceWith(...el.childNodes))
+    doc?.querySelectorAll(`.fr-ann[data-id="${id}"]`).forEach(el => {
+      const section = el.closest?.('.book-section')
+      el.replaceWith(...el.childNodes)
+      if (section) textIndexCache.delete(section)
+    })
   }
   measurePages(true)
 }
 function scrollToAnnotation() {}
+
+// FoliateReader 注入的 fontCss 含 div:not(:has(...)) / div:has(> br:only-child)，
+// 在大书上会让每个 iframe 每次排版都做全树匹配；替换为构建时打好的类选择器。
+function readerFontCss() {
+  return (props.fontCss || '')
+    .replace(/div:not\(:has\([^)]*\)\)/g, 'div.fr-leaf')
+    .replace(/div:has\(\s*>\s*br:only-child\s*\)/g, 'div.fr-br')
+}
 
 function updateFontCss(frame) {
   const doc = frame?.contentDocument
@@ -675,7 +944,7 @@ function updateFontCss(frame) {
     style.id = '__book_font_style'
     doc.head.insertBefore(style, doc.head.firstChild)
   }
-  style.textContent = props.fontCss
+  style.textContent = readerFontCss()
 }
 
 watch(() => props.fontCss, () => {
@@ -704,9 +973,7 @@ onMounted(async () => {
       for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
         injectPageCss(frame)
       }
-      measurePages()
-      loading.value = false
-      emit('ready')
+      finishInitialLoad()
     } else {
       error.value = '书页加载超时，请切换版式后重试'
       loading.value = false
@@ -729,8 +996,13 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  appendStopped = true
   clearTimeout(resizeTimer)
   clearTimeout(loadGuardTimer)
+  clearTimeout(leafWarmTimer)
+  clearTimeout(appendTimer)
+  if (leafWarmHandle != null && typeof cancelIdleCallback === 'function') cancelIdleCallback(leafWarmHandle)
+  if (appendIdleHandle != null && typeof cancelIdleCallback === 'function') cancelIdleCallback(appendIdleHandle)
   cancelMeasure()
   queuedFlipDirection = 0
   cancelAnimationFrame(turnRaf)
