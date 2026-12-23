@@ -164,8 +164,7 @@ const tabItems = [
 // 「服务器地址」仅安卓原生端展示；移动网页端不暴露该远程客户端配置
 const baseMenuItems = [
   { path: '/categories', label: '分类管理', icon: 'FolderOpened' },
-  { path: '/libraries', label: '媒体库', icon: 'Collection' },
-  { path: '/book-sources', label: '书源', icon: 'Connection' },
+  { path: '/libraries', label: '书源', icon: 'Connection' },
   { path: '/stats', label: '阅读统计', icon: 'TrendCharts' },
   { path: '/reviews', label: '读后感', icon: 'Notebook' },
   { path: '/download', label: '下载 App', icon: 'Cellphone' }

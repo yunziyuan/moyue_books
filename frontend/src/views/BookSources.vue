@@ -1,7 +1,7 @@
 <template>
   <div class="sources-page">
-    <!-- 顶部 tab -->
-    <div class="sources-bar">
+    <!-- 顶部 tab（嵌入媒体库页面时由外层统一提供，隐藏此栏） -->
+    <div v-if="!embedded" class="sources-bar">
       <nav class="sources-nav">
         <div
           class="nav-item"
@@ -377,7 +377,20 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import bookSourceApi from '@/api/bookSource'
 
-const activeTab = ref('find')
+const props = defineProps({
+  embedded: { type: Boolean, default: false },
+  tab: { type: String, default: '' }
+})
+const emit = defineEmits(['update:tab'])
+
+const localTab = ref('find')
+const activeTab = computed({
+  get: () => (props.embedded && props.tab ? props.tab : localTab.value),
+  set: (v) => {
+    if (props.embedded) emit('update:tab', v)
+    else localTab.value = v
+  }
+})
 const findMode = ref('search')
 const sourceList = reactive({ builtin: [], custom: [] })
 const enabledMap = reactive({})
@@ -624,6 +637,8 @@ function openAdd() {
   dialogVisible.value = true
 }
 
+defineExpose({ openAdd })
+
 function openEdit(s) {
   editingId.value = s.id
   form.name = s.name
@@ -847,6 +862,26 @@ onMounted(loadSources)
 
 .find-controls {
   display: flex;
+}
+/* 搜索按钮与输入框贴合，使用主题渐变，避免独立浮起圆角块 */
+.find-controls :deep(.el-input__wrapper) {
+  border-radius: 12px 0 0 12px;
+}
+.find-controls :deep(.el-input-group__append) {
+  padding: 0 22px;
+  border-radius: 0 12px 12px 0;
+  border: none;
+  box-shadow: none;
+  background-color: var(--app-primary);
+  background-image: var(--app-gradient);
+}
+.find-controls :deep(.el-input-group__append button.el-button) {
+  color: #fff;
+  font-weight: 600;
+}
+.find-controls :deep(.el-input-group__append button.el-button:hover) {
+  color: #fff;
+  opacity: 0.92;
 }
 
 .scope-row {
@@ -1165,8 +1200,30 @@ onMounted(loadSources)
     align-items: flex-start;
   }
 
+  /* 搜索范围：标题与「管理书源」同一行，复选框在下方多列流式排列 */
+  .scope-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 10px 12px;
+  }
+  .scope-label {
+    grid-column: 1;
+    grid-row: 1;
+  }
   .scope-manage {
-    margin-left: auto;
+    grid-column: 2;
+    grid-row: 1;
+    margin-left: 0;
+  }
+  .scope-chips {
+    grid-column: 1 / -1;
+    flex: none;
+    width: 100%;
+    gap: 6px 16px;
+  }
+  .scope-chip {
+    height: 26px;
   }
 
   .pub-grid,

@@ -30,10 +30,6 @@
           <span>分类管理</span>
         </el-menu-item>
         <el-menu-item index="/libraries">
-          <el-icon><Collection /></el-icon>
-          <span>媒体库</span>
-        </el-menu-item>
-        <el-menu-item index="/book-sources">
           <el-icon><Connection /></el-icon>
           <span>书源</span>
         </el-menu-item>

@@ -411,7 +411,7 @@ const removeLib = async () => {
   try {
     await libraryApi.remove(libId.value)
     ElMessage.success('已删除')
-    router.replace('/libraries')
+    router.replace({ path: '/libraries', query: { tab: 'library' } })
   } catch (e) {
     ElMessage.error('删除失败')
   }

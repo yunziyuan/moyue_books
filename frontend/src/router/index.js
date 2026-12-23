@@ -13,7 +13,6 @@ import Audiobooks from '@/views/Audiobooks.vue'
 import Categories from '@/views/Categories.vue'
 import LibraryDetail from '@/views/LibraryDetail.vue'
 import LibraryHub from '@/views/LibraryHub.vue'
-import BookSources from '@/views/BookSources.vue'
 import Login from '@/views/Login.vue'
 import SharePreview from '@/views/SharePreview.vue'
 import AudiobookSharePreview from '@/views/AudiobookSharePreview.vue'
@@ -35,7 +34,8 @@ const routes = [
   { path: '/categories', name: 'Categories', component: Categories },
   { path: '/libraries', name: 'Libraries', component: LibraryHub },
   { path: '/library/:id', name: 'LibraryDetail', component: LibraryDetail, props: true },
-  { path: '/book-sources', name: 'BookSources', component: BookSources },
+  // 书源已整合进媒体库页面（tab 切换），旧链接重定向以保持兼容
+  { path: '/book-sources', redirect: { path: '/libraries', query: { tab: 'find' } } },
   // 导入图书已整合进媒体库页面（tab 切换），这里重定向以保持旧链接 / 书架入口可用
   { path: '/upload', redirect: { path: '/libraries', query: { tab: 'import' } } },
   { path: '/audiobooks', name: 'Audiobooks', component: Audiobooks },
