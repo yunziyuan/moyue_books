@@ -246,9 +246,9 @@
         <el-button @click="retry">重试</el-button>
       </div>
 
-      <!-- 翻页热区：滚动模式下作为"上一节/下一节"快捷翻页，分页模式下作为翻页按钮 -->
-      <div v-show="!isPdf" class="fr-page-zone left" :class="{ disabled: selToolbar.visible }" @click="prevPage" />
-      <div v-show="!isPdf" class="fr-page-zone right" :class="{ disabled: selToolbar.visible }" @click="nextPage" />
+      <!-- 翻页热区：滚动模式下作为"上一节/下一节"快捷翻页；桌面双栏翻书改用书页下角卷角点击翻页 -->
+      <div v-show="!isPdf && !desktopTwoPage" class="fr-page-zone left" :class="{ disabled: selToolbar.visible }" @click="prevPage" />
+      <div v-show="!isPdf && !desktopTwoPage" class="fr-page-zone right" :class="{ disabled: selToolbar.visible }" @click="nextPage" />
 
       <!-- 手机端首次进入的翻页引导：短暂显示后自动淡出，不常驻遮挡正文 -->
       <transition name="fr-hint">

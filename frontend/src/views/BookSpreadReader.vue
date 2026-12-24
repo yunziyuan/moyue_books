@@ -56,6 +56,25 @@
         <span class="book-page-num left">{{ page + 1 }}</span>
         <span v-if="page + 1 < pageCount" class="book-page-num right">{{ page + 2 }}</span>
         <div v-if="page + 1 >= pageCount" class="book-end-page">完</div>
+        <!-- turn.js 风格四角卷角：平时平展，鼠标指向时从书角逐步卷起，点击翻页 -->
+        <button
+          v-for="c in corners"
+          v-show="c.show"
+          :key="c.key"
+          class="book-corner"
+          :class="[c.side, c.vert, { 'is-busy': flipping }]"
+          type="button"
+          :aria-label="c.label"
+          :title="c.label"
+          @click="onCornerFlip(c.dir)"
+        >
+          <span class="book-corner-inner">
+            <span class="book-corner-peel">
+              <span class="book-corner-shadow" />
+              <span class="book-corner-flap" />
+            </span>
+          </span>
+        </button>
       </template>
     </div>
     <!-- 提示层必须盖在已挂载的 iframe 之上，否则 iframe 不加载会永远停在这一步 -->
@@ -137,6 +156,20 @@ const stackWidth = computed(() => {
     right: Math.round(MAX_STACK * Math.min(1, (1 - ratio) * 2)),
   }
 })
+// 与 pageFlip 的边界判定一致：一次翻整组双栏，首页无上一页、末页无下一页
+const canPrev = computed(() => page.value >= 2)
+const canNext = computed(() => page.value + 2 <= pageCount.value - 1)
+// 左页上下角翻上一页、右页上下角翻下一页，四角共用一份卷起动画靠镜像区分
+const corners = computed(() => [
+  { key: 'lt', side: 'left', vert: 'top', dir: -1, show: canPrev.value, label: '上一页' },
+  { key: 'lb', side: 'left', vert: 'bottom', dir: -1, show: canPrev.value, label: '上一页' },
+  { key: 'rt', side: 'right', vert: 'top', dir: 1, show: canNext.value, label: '下一页' },
+  { key: 'rb', side: 'right', vert: 'bottom', dir: 1, show: canNext.value, label: '下一页' },
+])
+function onCornerFlip(dir) {
+  if (flipping.value || loading.value || error.value) return
+  pageFlip(dir)
+}
 
 let loadedFrames = 0
 let turnLoadedFrames = 0
@@ -1449,5 +1482,78 @@ defineExpose({
   right: var(--page-w);
   background: linear-gradient(270deg, #000 0%, transparent 100%);
   opacity: var(--shade-inner);
+}
+/* turn.js 风格四角卷角：平时平展不可见，鼠标指向时从书角逐步卷起 */
+.book-corner {
+  position: absolute;
+  width: 126px;
+  height: 126px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  z-index: 12;
+  cursor: pointer;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 0.18s ease;
+}
+.book-corner.left { left: var(--page-left); }
+.book-corner.right { left: calc(var(--page-left) + var(--page-w) * 2 - 126px); }
+.book-corner.top { top: var(--page-top); }
+.book-corner.bottom { top: calc(var(--page-top) + var(--page-h) - 126px); }
+.book-corner.is-busy { opacity: 0; pointer-events: none; }
+.book-corner-inner {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+/* 以右下角为基准形态，其余三角通过镜像复用 */
+.book-corner.left.bottom .book-corner-inner { transform: scaleX(-1); }
+.book-corner.right.top .book-corner-inner { transform: scaleY(-1); }
+.book-corner.left.top .book-corner-inner { transform: scale(-1, -1); }
+/* 卷起动画：以书角为原点缩放展开，模拟纸角被一点点掀起 */
+.book-corner-peel {
+  position: absolute;
+  inset: 0;
+  display: block;
+  transform-origin: 100% 100%;
+  transform: scale(0.06);
+  opacity: 0;
+  transition: transform 0.42s cubic-bezier(0.18, 0.72, 0.28, 1), opacity 0.24s ease;
+}
+.book-corner:hover .book-corner-peel,
+.book-corner:focus-visible .book-corner-peel {
+  transform: scale(1);
+  opacity: 1;
+}
+/* 卷角投在书页上的斜向折痕阴影，沿 45° 对角线向页内渐隐 */
+.book-corner-shadow {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 104px;
+  height: 104px;
+  background: linear-gradient(135deg,
+    transparent 0 28%,
+    rgba(15, 23, 42, 0.05) 40%,
+    rgba(15, 23, 42, 0.16) 47%,
+    rgba(15, 23, 42, 0.26) 50%,
+    rgba(15, 23, 42, 0.08) 54%,
+    transparent 66%);
+}
+/* 翻卷起来的三角形纸角：折痕处略灰、角尖受光发白 */
+.book-corner-flap {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 104px;
+  height: 104px;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  background: linear-gradient(135deg,
+    #d8d8d3 0%,
+    #eaeae5 54%,
+    #f7f7f4 72%,
+    #ffffff 100%);
 }
 </style>
