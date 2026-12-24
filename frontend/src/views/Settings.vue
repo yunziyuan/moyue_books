@@ -6,23 +6,58 @@
     <div class="settings-container">
 
       <div class="settings-body">
-        <!-- 分类导航（桌面端侧栏 / 移动端横排） -->
-        <nav class="settings-nav cardIn" style="--i: 0">
-          <div
-            v-for="s in sections"
-            :key="s.key"
-            class="nav-item"
-            :class="{ active: activeTab === s.key }"
-            @click="switchTab(s.key)"
+        <!-- 分类导航：保持原布局，箭头浮动于左右边缘，支持拖动/滚轮 -->
+        <div
+          class="settings-nav-wrap cardIn"
+          :class="{ 'can-left': canScrollLeft, 'can-right': canScrollRight }"
+          style="--i: 0"
+        >
+          <nav
+            ref="navRef"
+            class="settings-nav"
+            :class="{ 'is-dragging': dragging }"
+            @scroll.passive="updateScrollState"
+            @wheel="onNavWheel"
+            @pointerdown="onPointerDown"
+            @pointermove="onPointerMove"
           >
-            <el-icon :size="18"><component :is="s.icon" /></el-icon>
-            <div class="nav-text">
-              <span class="nav-label">{{ s.label }}</span>
-              <span class="nav-desc">{{ s.desc }}</span>
+            <div
+              v-for="s in sections"
+              :key="s.key"
+              class="nav-item"
+              :class="{ active: activeTab === s.key }"
+              @click="switchTab(s.key)"
+            >
+              <el-icon :size="18"><component :is="s.icon" /></el-icon>
+              <div class="nav-text">
+                <span class="nav-label">{{ s.label }}</span>
+                <span class="nav-desc">{{ s.desc }}</span>
+              </div>
             </div>
-          </div>
-          <div class="nav-footer">更多设置即将上线</div>
-        </nav>
+            <div class="nav-footer">更多设置即将上线</div>
+          </nav>
+
+          <button
+            class="nav-arrow nav-arrow-prev"
+            :class="{ 'is-hidden': !canScrollLeft }"
+            type="button"
+            title="向左查看更多分类"
+            aria-label="向左查看更多分类"
+            @click="scrollNav(-1)"
+          >
+            <el-icon :size="16"><ArrowLeft /></el-icon>
+          </button>
+          <button
+            class="nav-arrow nav-arrow-next"
+            :class="{ 'is-hidden': !canScrollRight }"
+            type="button"
+            title="向右查看更多分类（也可拖动或滚动鼠标滚轮）"
+            aria-label="向右查看更多分类"
+            @click="scrollNav(1)"
+          >
+            <el-icon :size="16"><ArrowRight /></el-icon>
+          </button>
+        </div>
 
         <!-- 内容区 -->
         <div class="settings-content cardIn" style="--i: 1">
@@ -36,8 +71,9 @@
 </template>
 
 <script setup>
-import { ref, computed, markRaw, watch, onMounted } from 'vue'
+import { ref, computed, markRaw, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import ReadingPrefs from './settings/ReadingPrefs.vue'
 import UserFonts from './settings/UserFonts.vue'
 import TtsSettings from './settings/TtsSettings.vue'
@@ -150,8 +186,91 @@ const activeComp = computed(() => {
 })
 
 const switchTab = (key) => {
-  if (activeTab.value === key) return
+  if (suppressClick || activeTab.value === key) return
   router.replace({ path: '/settings', query: { tab: key } })
+}
+
+// ===== 分类导航横向滚动：箭头按钮 + 鼠标拖动 + 滚轮 =====
+const navRef = ref(null)
+const canScrollLeft = ref(false)
+const canScrollRight = ref(false)
+const dragging = ref(false)
+let dragStartX = 0
+let dragStartScroll = 0
+let dragMoved = false
+let suppressClick = false
+let resizeObserver = null
+
+const updateScrollState = () => {
+  const el = navRef.value
+  if (!el) return
+  canScrollLeft.value = el.scrollLeft > 2
+  canScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+}
+
+const scrollNav = (dir) => {
+  const el = navRef.value
+  if (!el) return
+  el.scrollBy({ left: dir * Math.max(220, el.clientWidth * 0.7), behavior: 'smooth' })
+}
+
+const onPointerDown = (e) => {
+  if (e.pointerType !== 'mouse' || e.button !== 0) return
+  const el = navRef.value
+  if (!el) return
+  dragging.value = true
+  dragMoved = false
+  dragStartX = e.clientX
+  dragStartScroll = el.scrollLeft
+}
+
+const onPointerMove = (e) => {
+  if (!dragging.value) return
+  const el = navRef.value
+  if (!el) return
+  const dx = e.clientX - dragStartX
+  if (!dragMoved && Math.abs(dx) > 4) dragMoved = true
+  if (dragMoved) {
+    e.preventDefault()
+    el.scrollLeft = dragStartScroll - dx
+  }
+}
+
+const onPointerUp = () => {
+  if (!dragging.value) return
+  dragging.value = false
+  if (dragMoved) {
+    // click 在 pointerup 之后同步派发，延迟复位以吞掉这一次误触
+    suppressClick = true
+    setTimeout(() => { suppressClick = false }, 0)
+  }
+}
+
+const onNavWheel = (e) => {
+  const el = navRef.value
+  if (!el || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+  const maxScroll = el.scrollWidth - el.clientWidth
+  if (maxScroll <= 0) return
+  const atStart = e.deltaY < 0 && el.scrollLeft <= 1
+  const atEnd = e.deltaY > 0 && el.scrollLeft >= maxScroll - 1
+  if (atStart || atEnd) return
+  e.preventDefault()
+  el.scrollLeft += e.deltaY
+}
+
+// 当前选中分类始终随路由变化滚动至可见区域
+const scrollActiveIntoView = () => {
+  const el = navRef.value
+  const active = el?.querySelector('.nav-item.active')
+  if (!el || !active) return
+  const navRect = el.getBoundingClientRect()
+  const itemRect = active.getBoundingClientRect()
+  const pad = 12
+  if (itemRect.left < navRect.left + pad) {
+    el.scrollBy({ left: itemRect.left - navRect.left - pad, behavior: 'smooth' })
+  } else if (itemRect.right > navRect.right - pad) {
+    el.scrollBy({ left: itemRect.right - navRect.right + pad, behavior: 'smooth' })
+  }
 }
 
 // 支持 ?tab=xxx 深链接定位到对应设置分类
@@ -163,7 +282,28 @@ const syncFromRoute = () => {
 }
 
 watch(() => route.query.tab, syncFromRoute)
-onMounted(syncFromRoute)
+watch(activeTab, () => nextTick(scrollActiveIntoView))
+watch(sections, () => nextTick(updateScrollState))
+
+onMounted(() => {
+  syncFromRoute()
+  nextTick(() => {
+    scrollActiveIntoView()
+    updateScrollState()
+    if (navRef.value && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(updateScrollState)
+      resizeObserver.observe(navRef.value)
+    }
+  })
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerUp)
+})
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', onPointerUp)
+})
 </script>
 
 <style scoped>
@@ -237,7 +377,66 @@ onMounted(syncFromRoute)
   align-items: stretch;
 }
 
-/* 分类导航：横向 tab 条（不再占用侧边宽度） */
+/* 分类导航：保持原横向 tab 条布局，箭头浮动于边缘不占宽度 */
+.settings-nav-wrap {
+  position: relative;
+}
+/* 边缘渐隐，仅在对应方向还有分类时出现 */
+.settings-nav-wrap::before,
+.settings-nav-wrap::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  width: 44px;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+.settings-nav-wrap::before {
+  left: 1px;
+  border-radius: 17px 0 0 17px;
+  background: linear-gradient(to right, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0));
+}
+.settings-nav-wrap::after {
+  right: 1px;
+  border-radius: 0 17px 17px 0;
+  background: linear-gradient(to left, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0));
+}
+.settings-nav-wrap.can-left::before,
+.settings-nav-wrap.can-right::after {
+  opacity: 1;
+}
+.nav-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--app-primary);
+  box-shadow: 0 4px 14px rgba(31, 38, 135, 0.16);
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: opacity 0.2s, transform 0.15s, box-shadow 0.15s;
+}
+.nav-arrow:hover {
+  transform: translateY(-50%) scale(1.1);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--app-primary) 32%, transparent);
+}
+.nav-arrow-prev { left: 4px; }
+.nav-arrow-next { right: 4px; }
+.nav-arrow.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
 .settings-nav {
   display: flex;
   align-items: stretch;
@@ -249,9 +448,14 @@ onMounted(syncFromRoute)
   box-shadow: 0 8px 28px rgba(31, 38, 135, 0.08);
   overflow-x: auto;
   scrollbar-width: none;
+  cursor: grab;
 }
 .settings-nav::-webkit-scrollbar {
   display: none;
+}
+.settings-nav.is-dragging,
+.settings-nav.is-dragging .nav-item {
+  cursor: grabbing;
 }
 .nav-item {
   flex-shrink: 0;
@@ -260,9 +464,9 @@ onMounted(syncFromRoute)
   gap: 10px;
   padding: 12px 20px;
   border-radius: 12px;
-  cursor: pointer;
+  cursor: grab;
   color: #475569;
-  transition: all 0.2s;
+  transition: background 0.2s, color 0.2s, box-shadow 0.2s;
   user-select: none;
 }
 .nav-item:hover {
@@ -346,8 +550,18 @@ onMounted(syncFromRoute)
   .settings-body {
     flex-direction: column;
   }
+  /* 手机端同样显示浮动箭头，点击翻阅或原生横滑均可 */
+  .nav-arrow {
+    width: 26px;
+    height: 26px;
+  }
+  .nav-arrow-prev { left: 2px; }
+  .nav-arrow-next { right: 2px; }
+  .settings-nav-wrap::before,
+  .settings-nav-wrap::after {
+    width: 34px;
+  }
   .settings-nav {
-    overflow-x: auto;
     padding: 8px;
     gap: 4px;
   }

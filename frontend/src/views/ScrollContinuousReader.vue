@@ -111,13 +111,25 @@ onMounted(async () => {
   const initialEnd = Math.min(total - 1, cur + INITIAL_AFTER)
   const initialLoadPromise = loadRange(initialStart, initialEnd, 6)
 
-  // 监听首屏章节加载完成 → 定位到初始位置并揭幕（揭幕前容器透明，避免"从开头跳到进度"的闪烁）
+  // 监听首屏章节加载完成 → 等 iframe 真正渲染并测出高度后再定位、揭幕
+  // （揭幕前容器透明，避免手机端"先揭幕、iframe 尚未出字"的整页白屏，也避免"从开头跳到进度"的闪烁）
   const onFirstLoaded = () => {
     nextTick(() => {
-      if (rootEl.value) scrollToInitial()
-      positioned.value = true
-      setupResizeObserver()
-      emit('ready')
+      const reveal = () => {
+        if (!rootEl.value || positioned.value) return
+        scrollToInitial()
+        positioned.value = true
+        setupResizeObserver()
+        emit('ready')
+      }
+      const t0 = Date.now()
+      const poll = () => {
+        const b = blocks.value[cur]
+        if (b && (b.height > 50 || b.isEmpty || b.error)) { reveal(); return }
+        if (Date.now() - t0 > 2000 || !rootEl.value) { reveal(); return }
+        setTimeout(poll, 60)
+      }
+      poll()
     })
   }
   // 当前章节加载完成时即触发；首屏内任意章节加载完也作为兜底
@@ -182,6 +194,73 @@ onBeforeUnmount(() => {
   iframeRefs.clear()
 })
 
+// 手机 WebView（尤其 Android capacitor://localhost）对 <iframe srcdoc> 内引用 blob: 子资源支持不佳：
+// 渲染阻塞的外链 blob 样式表可能一直挂起，导致整章白屏、需手动滑动触发重绘才显示正文。
+// 把 foliate 生成的 blob: 资源内联成 data URL，使 srcdoc 完全自包含，兼容手机浏览器与原生 WebView。
+const blobDataUrlCache = new Map()
+
+const MAX_INLINE_BLOB_BYTES = 2 * 1024 * 1024
+
+async function blobToDataUrl(url, maxBytes = MAX_INLINE_BLOB_BYTES) {
+  if (blobDataUrlCache.has(url)) return blobDataUrlCache.get(url)
+  const p = (async () => {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error('fetch blob failed')
+    const blob = await res.blob()
+    if (blob.size > maxBytes) throw new Error('blob too large')
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(blob)
+    })
+  })()
+  blobDataUrlCache.set(url, p)
+  try { return await p } catch { blobDataUrlCache.delete(url); throw new Error('blob failed') }
+}
+
+async function inlineBlobCss(css) {
+  if (!css.includes('blob:')) return css
+  const urls = [...css.matchAll(/url\(\s*["']?(blob:[^"')]+)["']?\s*\)/gi)].map(m => m[1])
+  let out = css
+  for (const url of new Set(urls)) {
+    try {
+      const data = await blobToDataUrl(url)
+      out = out.split(url).join(data)
+    } catch { /* 保留原 url */ }
+  }
+  return out
+}
+
+async function inlineBlobResources(html) {
+  if (!html || !html.includes('blob:')) return html
+  // <link rel="stylesheet" href="blob:..."> → 内联 <style>（消除渲染阻塞的外链 blob 样式）
+  const links = [...html.matchAll(/<link\b[^>]*>/gi)]
+  let out = html
+  for (let i = links.length - 1; i >= 0; i--) {
+    const tag = links[i][0]
+    if (!/\brel\s*=\s*["']?stylesheet/i.test(tag)) continue
+    const m = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i)
+    if (!m || !m[1].startsWith('blob:')) continue
+    try {
+      const res = await fetch(m[1])
+      if (!res.ok) continue
+      const css = await inlineBlobCss(await res.text())
+      out = out.slice(0, links[i].index) + `<style data-inline-css="1">${css.replace(/<\/style/gi, '<\\/style')}</style>` + out.slice(links[i].index + tag.length)
+    } catch { /* 保留原 link 回退 */ }
+  }
+  // src="blob:..."（图片等）→ data URL
+  const srcs = [...out.matchAll(/(\bsrc\s*=\s*["'])(blob:[^"']+)(["'])/gi)]
+  for (let i = srcs.length - 1; i >= 0; i--) {
+    const [full, pre, url, post] = srcs[i]
+    try {
+      const data = await blobToDataUrl(url)
+      out = out.slice(0, srcs[i].index) + pre + data + post + out.slice(srcs[i].index + full.length)
+    } catch { /* 保留原 src 回退 */ }
+  }
+  return out
+}
+
 async function loadBlock(idx) {
   const block = blocks.value[idx]
   if (!block || block.loaded || block.loading || !block.sec) return
@@ -200,7 +279,7 @@ async function loadBlock(idx) {
       if (typeof src === 'string' && src.startsWith('blob:')) {
         try {
           const res = await fetch(src)
-          if (res.ok) block.srcdoc = await res.text()
+          if (res.ok) block.srcdoc = await inlineBlobResources(await res.text())
         } catch { /* fetch 失败则回退：直接用 :src 加载 blob URL */ }
       }
       block.loaded = true
@@ -305,18 +384,32 @@ function scrollToInitial() {
 }
 
 function onIframeLoad(block) {
-  nextTick(() => {
-    injectStyles(block)
-    injectAnnStyles(block)
-    injectSelectMode(block)
-    if (drawCursor) setIframeCursor(block, drawCursor)
-    measureHeight(block)
-    bindSelectionEvents(block)
-    applyAnnotationsForBlock(block)
-    // 手机浏览器字体/图片异步落定后内容高度会再变，补测一次避免裁切或空白
-    setTimeout(() => measureHeight(block), 150)
-    setTimeout(() => measureHeight(block), 600)
-  })
+  let tries = 0
+  const init = () => {
+    // 部分手机 WebView 会先触发一次空 about:blank 的 load，srcdoc 内容尚未落地；
+    // 此时若直接注入样式/测量，会把真实章节误判为空章节并收起高度，导致整章白屏。
+    if (!iframeRefs.has(block.idx) || tries++ > 50) return
+    nextTick(() => {
+      const iframe = iframeRefs.get(block.idx)
+      const doc = iframe?.contentDocument
+      if (!doc || !doc.body) { setTimeout(init, 80); return }
+      if (block.srcdoc && doc.URL === 'about:blank' &&
+          !(doc.body.textContent || '').trim() && !doc.querySelector('link, style')) {
+        setTimeout(init, 80)
+        return
+      }
+      injectStyles(block)
+      injectAnnStyles(block)
+      injectSelectMode(block)
+      if (drawCursor) setIframeCursor(block, drawCursor)
+      measureHeight(block)
+      bindSelectionEvents(block)
+      applyAnnotationsForBlock(block)
+      // 手机浏览器字体/图片异步落定后内容高度会再变，补测多次避免裁切或空白
+      ;[150, 600, 1500, 3000].forEach(delay => setTimeout(() => measureHeight(block), delay))
+    })
+  }
+  init()
 }
 
 function onIframeError(block) {
@@ -836,6 +929,9 @@ function measureHeight(block) {
   try {
     const doc = iframe.contentDocument
     if (!doc || !doc.documentElement || !doc.body) return
+    // srcdoc 尚未落地时 iframe 仍是空 about:blank 文档，不能按空章节收起高度
+    if (block.srcdoc && doc.URL === 'about:blank' &&
+        !(doc.body.textContent || '').trim() && !doc.querySelector('link, style')) return
     // 检测空内容：无文本且无图片等媒体，这类章节通常是 EPUB 里的空白 front matter、
     // 分隔页或转换产生的空节，应当收为 0 高度，避免在阅读器里显示成大片空白纸张。
     // 部分手机浏览器（WKWebView / 国产浏览器）对 iframe 内 innerText 返回空，
