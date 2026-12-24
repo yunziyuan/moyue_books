@@ -4,7 +4,7 @@
 # 应用唯一标识：与 fpk 目录名一致，安装后不可修改
 appname               = moyue
 # 版本号（三段式）：升级时递增，须大于已安装版本
-version               = 1.0.6
+version               = 1.0.7
 # 应用中心显示的名称
 display_name          = 墨阅书屋
 # 应用描述（支持 HTML 富文本）
@@ -37,4 +37,4 @@ ctl_stop              = true
 desktop_uidir         = ui
 desktop_applaunchname = moyue.Application
 # 更新日志（升级时同步更新，应用中心展示）
-changelog             = 1.0.6: 1. 新增用户自定义字体，可在 EPUB / PDF 阅读器中选用 2. 新增单本书籍字体设置 3. 优化媒体库文件夹监听，目录授权后自动恢复监听 4. 修复若干已知问题
+changelog             = 1.0.7: 1. 新增公开书源，支持检索古登堡计划、Internet Archive、arXiv、Open Library 及自建 OPDS / Calibre-Web 并导入入库 2. 新增应用内 App 下载页面，提供安卓客户端下载入口 3. 优化电脑端阅读界面与翻页效果，新增上下翻页、角翻页及进度显示优化 4. 优化手机端显示与浏览器阅读兼容性 5. 新增使用说明，优化启动脚本与端口访问限制 6. 修复若干已知问题

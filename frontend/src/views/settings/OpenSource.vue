@@ -53,9 +53,9 @@
         </div>
       </div>
       <ul class="os-list resource-list">
-        <li><el-icon><Check /></el-icon> <strong>安卓客户端：</strong>moyue-v1.0.6-android-debug.apk</li>
-        <li><el-icon><Check /></el-icon> <strong>飞牛 NAS 安装包：</strong>moyue_1.0.6_arm.fpk、moyue_1.0.6_x86.fpk（另含 1.0.3～1.0.5 历史版本）</li>
-        <li><el-icon><Check /></el-icon> <strong>Linux 服务端：</strong>moyue-server-v1.0.6-linux-amd64.tar.gz、moyue-server-v1.0.6-linux-arm64.tar.gz</li>
+        <li><el-icon><Check /></el-icon> <strong>安卓客户端：</strong>moyue-v1.0.7-android-debug.apk</li>
+        <li><el-icon><Check /></el-icon> <strong>飞牛 NAS 安装包：</strong>moyue_1.0.7_arm.fpk、moyue_1.0.7_x86.fpk（另含 1.0.3～1.0.6 历史版本）</li>
+        <li><el-icon><Check /></el-icon> <strong>Linux 服务端：</strong>moyue-server-v1.0.7-linux-amd64.tar.gz、moyue-server-v1.0.7-linux-arm64.tar.gz</li>
         <li><el-icon><Check /></el-icon> <strong>Docker 部署：</strong>docker-compose.yaml</li>
       </ul>
       <div class="os-repo">

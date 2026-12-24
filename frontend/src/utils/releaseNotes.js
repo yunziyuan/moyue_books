@@ -7,6 +7,18 @@ import { APP_VERSION } from './version'
 
 export const releaseNotes = [
   {
+    version: '1.0.7',
+    date: '2026-12-24',
+    changes: [
+      '新增「公开书源」：支持搜索古登堡计划、Internet Archive、arXiv、Open Library 等公开书库及自建 OPDS / Calibre-Web，可导入书籍自动入库',
+      '新增应用内「App 下载」页面，提供安卓客户端下载入口',
+      '优化电脑端阅读界面与翻页效果：新增上下翻页、角翻页，改进阅读进度显示',
+      '优化手机端设置、连续滚动阅读及手机浏览器阅读界面兼容性',
+      '新增「使用说明」，优化启动脚本与端口访问限制',
+      '修复若干已知问题'
+    ]
+  },
+  {
     version: '1.0.6',
     date: '2026-12-21',
     changes: [
