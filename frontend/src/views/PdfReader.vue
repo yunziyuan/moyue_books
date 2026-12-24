@@ -48,7 +48,7 @@
     </div>
 
     <!-- 阅读区域（全屏模式下浏览器只渲染此子树，所有浮层必须放在内部） -->
-    <div class="reader-body" :class="{ fullscreen: fullscreen, 'select-mode': selectMode }" :data-theme="currentTheme" :style="{ '--pdf-desktop-bg': pdfDesktopBg, '--pdf-paper-bg': pdfPaperBg }" ref="readerBody" @click="handleReaderClick" @wheel="handleWheel">
+    <div class="reader-body" :class="{ fullscreen: fullscreen, 'select-mode': selectMode }" :data-theme="currentTheme" :style="{ '--pdf-desktop-bg': pdfDesktopBg, '--pdf-paper-bg': pdfPaperBg }" ref="readerBody" @click="handleReaderClick" @touchstart.passive="onReaderTouchStart" @wheel="handleWheel">
       <!-- 全屏悬浮信息栏 -->
       <div class="fullscreen-toolbar" v-if="fullscreen" @click.stop>
         <div class="fs-left">
@@ -311,7 +311,7 @@ import * as pdfjsLib from 'pdfjs-dist'
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.js`
 
 const props = defineProps({ id: String, book: Object, embedded: Boolean })
-const emit = defineEmits(['pdf-select', 'pdf-clear'])
+const emit = defineEmits(['pdf-select', 'pdf-clear', 'tap-turn'])
 const router = useRouter()
 
 // === 阅读时长统计 ===
@@ -3097,11 +3097,25 @@ const hasActiveSelection = () => {
   return false
 }
 
+let tapTouchStart = null
+const onReaderTouchStart = (e) => {
+  const t = e.touches?.[0]
+  tapTouchStart = t ? { x: t.clientX, y: t.clientY } : null
+}
+
 const handleReaderClick = (e) => {
   // 选中文字后紧随的 click（含移动端延迟派发的合成 click）不当作"点击空白处"处理
   if (Date.now() - lastSelectionAt < 500) return
   if (hasActiveSelection()) return
-  if (!e.target.closest('.note-toolbar') && !e.target.closest('.tts-panel') && !e.target.closest('.tools-sidebar') && !e.target.closest('.el-button')) {
+  // 滑动手势结束时部分 WebView 仍会补发 click，用位移阈值排除
+  const swiped = tapTouchStart && Math.hypot(e.clientX - tapTouchStart.x, e.clientY - tapTouchStart.y) > 12
+  tapTouchStart = null
+  const onToolbar = e.target.closest('.note-toolbar') || e.target.closest('.tts-panel') || e.target.closest('.tools-sidebar') || e.target.closest('.el-button')
+  if (!swiped && !onToolbar && !showHighlightToolbar.value && !currentTool.value && !selectMode.value) {
+    // 轻点屏幕上半部分向上翻、下半部分向下翻
+    emit('tap-turn', e.clientY < window.innerHeight / 2 ? -1 : 1)
+  }
+  if (!onToolbar) {
     cancelHighlight()
     noteMode.value = false
     showColorPicker.value = false
@@ -5458,12 +5472,8 @@ defineExpose({
     padding: 16px;
   }
 
-  /* 翻页热区缩窄并禁止选中，避免遮挡文本长按选择 */
-  .page-zone {
-    width: 6%;
-    -webkit-user-select: none;
-    user-select: none;
-  }
+  /* 手机端改为轻点上半屏/下半屏翻页，隐藏内置左右翻页热区 */
+  .page-zone { display: none; }
 
   /* 全屏工具栏压缩 */
   .fullscreen-toolbar {

@@ -51,7 +51,7 @@ const props = defineProps({
   selectMode: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['progress', 'ready', 'section-loaded', 'selection', 'selection-clear', 'annotation-click'])
+const emit = defineEmits(['progress', 'ready', 'section-loaded', 'selection', 'selection-clear', 'annotation-click', 'tap-turn'])
 
 const blocks = ref([])
 const rootEl = ref(null)
@@ -546,6 +546,12 @@ function bindSelectionEvents(block) {
         } catch {}
       }, 0)
     })
+    // 记录触摸起点，用于区分"轻点翻页"与"滑动滚动"
+    let touchStart = null
+    doc.addEventListener('touchstart', (e) => {
+      const t = e.touches?.[0]
+      touchStart = t ? { x: t.clientX, y: t.clientY } : null
+    }, { passive: true })
     // 标注点击：转发到父组件（用 closest 兼容跨元素包裹场景，点击内部子元素也能命中）
     doc.addEventListener('click', (e) => {
       const t = e.target
@@ -553,7 +559,21 @@ function bindSelectionEvents(block) {
       if (annEl) {
         const id = annEl.dataset.id
         if (id) emit('annotation-click', { id: Number(id), blockIdx: block.idx })
+        return
       }
+      if (props.selectMode) return
+      // 滑动手势结束时部分 WebView 仍会补发 click，用位移阈值排除
+      if (touchStart && Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y) > 12) {
+        touchStart = null
+        return
+      }
+      touchStart = null
+      try {
+        if (doc.getSelection?.()?.toString().trim()) return
+      } catch { /* noop */ }
+      // 换算到整屏坐标，以屏幕中线区分上半（上一页）/下半（下一页）
+      const rect = iframe.getBoundingClientRect()
+      emit('tap-turn', rect.top + e.clientY < window.innerHeight / 2 ? -1 : 1)
     })
   } catch (e) { /* noop */ }
 }

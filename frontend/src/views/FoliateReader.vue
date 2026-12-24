@@ -189,7 +189,7 @@
     <!-- 阅读区 -->
     <div class="fr-body" ref="frBodyEl">
       <PdfReader v-if="isPdf" :embedded="true" ref="pdfRef" :id="props.id" :book="bookInfo"
-        @pdf-select="onPdfSelect" @pdf-clear="onPdfClear" />
+        @pdf-select="onPdfSelect" @pdf-clear="onPdfClear" @tap-turn="onTapTurn" />
       <!-- 连续滚动阅读器（默认模式） -->
       <ScrollContinuousReader
         v-if="continuousReady && !isPdf && !desktopTwoPage"
@@ -206,6 +206,7 @@
         @selection="onContinuousSelection"
         @selection-clear="onContinuousSelectionClear"
         @annotation-click="onContinuousAnnClick"
+        @tap-turn="onTapTurn"
       />
       <!-- 桌面双栏翻书：整本书连续排版为书页，左右页相邻，点击翻页 -->
       <BookSpreadReader
@@ -701,6 +702,7 @@ const readerRootStyle = computed(() => {
   return {
     '--cr-bg': t.bg,
     '--cr-paper': t.paperBg,
+    '--cr-fg': t.fg,
     // 桌面双栏翻书用纯白纸面（对标 turn.js steve-jobs 展示），其它主题沿用主题纸色
     '--book-paper': theme.value === 'light' ? '#ffffff' : t.paperBg
   }
@@ -1092,6 +1094,12 @@ function nextPage() {
   if (isPdf.value) { pdfRef.value?.nextPage(); return }
   // 双栏翻书：整页翻过；单栏滚动：向下翻一屏
   activeReader()?.pageFlip?.(1)
+}
+// 手机端轻点屏幕上半部分向上翻、下半部分向下翻（由内容阅读器上报，避免覆盖层影响原生滑动与选词）
+function onTapTurn(dir) {
+  if (!isMobile.value || selectMode.value || selToolbar.value.visible || currentTool.value) return
+  if (dir < 0) prevPage()
+  else nextPage()
 }
 // 搜索结果跳转：与 goToHref 同理，azw3/MOBI 的解析是异步的，需要 await
 async function jumpToCfi(cfi) {
@@ -2001,6 +2009,11 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
+@media (max-width: 768px) {
+  /* 手机端改为轻点上半屏/下半屏翻页，隐藏左右热区 */
+  .fr-page-zone { display: none; }
+}
+
 /* 选区浮动工具条 */
 .fr-sel-toolbar {
   position: fixed;
@@ -2455,4 +2468,17 @@ onBeforeUnmount(() => {
 .fr-slide-enter-active, .fr-slide-leave-active { transition: transform 0.22s ease; }
 .fr-slide-enter-from.fr-drawer-left, .fr-slide-leave-to.fr-drawer-left { transform: translateX(-100%); }
 .fr-slide-enter-from.fr-drawer-right, .fr-slide-leave-to.fr-drawer-right { transform: translateX(100%); }
+
+/* 手机端进度栏与翻页栏同色系，深色主题下不刺眼 */
+@media (max-width: 768px) {
+  .fr-footer {
+    background: color-mix(in srgb, var(--cr-paper, #fff) 92%, transparent);
+    border-top-color: color-mix(in srgb, var(--cr-fg, #1f2937) 10%, transparent);
+    color: var(--cr-fg, #64748b);
+    padding-top: 4px;
+    padding-bottom: 6px;
+  }
+  .fr-progress { background: color-mix(in srgb, var(--cr-fg, #1f2937) 16%, transparent); }
+  .fr-ann-marker { box-shadow: 0 0 0 1.5px var(--cr-paper, #fff); }
+}
 </style>
