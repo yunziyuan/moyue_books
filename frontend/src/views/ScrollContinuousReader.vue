@@ -99,6 +99,7 @@ onMounted(async () => {
     error: false,
     src: null,
     srcdoc: null,
+    expectEmpty: null,
     height: 0,
     isEmpty: false,
   }))
@@ -126,7 +127,7 @@ onMounted(async () => {
       const poll = () => {
         const b = blocks.value[cur]
         if (b && (b.height > 50 || b.isEmpty || b.error)) { reveal(); return }
-        if (Date.now() - t0 > 2000 || !rootEl.value) { reveal(); return }
+        if (Date.now() - t0 > 3200 || !rootEl.value) { reveal(); return }
         setTimeout(poll, 60)
       }
       poll()
@@ -199,7 +200,7 @@ onBeforeUnmount(() => {
 // 把 foliate 生成的 blob: 资源内联成 data URL，使 srcdoc 完全自包含，兼容手机浏览器与原生 WebView。
 const blobDataUrlCache = new Map()
 
-const MAX_INLINE_BLOB_BYTES = 2 * 1024 * 1024
+const MAX_INLINE_BLOB_BYTES = 4 * 1024 * 1024
 
 async function blobToDataUrl(url, maxBytes = MAX_INLINE_BLOB_BYTES) {
   if (blobDataUrlCache.has(url)) return blobDataUrlCache.get(url)
@@ -249,16 +250,38 @@ async function inlineBlobResources(html) {
       out = out.slice(0, links[i].index) + `<style data-inline-css="1">${css.replace(/<\/style/gi, '<\\/style')}</style>` + out.slice(links[i].index + tag.length)
     } catch { /* 保留原 link 回退 */ }
   }
-  // src="blob:..."（图片等）→ data URL
-  const srcs = [...out.matchAll(/(\bsrc\s*=\s*["'])(blob:[^"']+)(["'])/gi)]
-  for (let i = srcs.length - 1; i >= 0; i--) {
-    const [full, pre, url, post] = srcs[i]
+  // 其余所有 blob: 引用（@import、style 属性、srcset、SVG href、src 等）统一转 data URL。
+  // iOS WKWebView（飞牛 App WebView）的 about:srcdoc 文档无法解析父文档 origin 的 blob: 子资源，
+  // 残留任一 blob: 引用都可能导致样式/图片加载失败甚至整章渲染异常。
+  // 排除 & 避免把 HTML 实体（如 &quot;）拼进 URL
+  const remaining = [...new Set(out.match(/blob:[^"'\s&)>]+/g) || [])]
+  for (const url of remaining) {
     try {
       const data = await blobToDataUrl(url)
-      out = out.slice(0, srcs[i].index) + pre + data + post + out.slice(srcs[i].index + full.length)
-    } catch { /* 保留原 src 回退 */ }
+      out = out.split(url).join(data)
+    } catch { /* 保留原 url 回退 */ }
   }
   return out
+}
+
+// 判断 srcdoc 源文本是否包含可渲染正文，避免 iOS WKWebView 在 srcdoc 内容
+// 尚未落地时把有正文的章节误判为空章节并收起为 0 高度（0 高度 iframe 不再布局 → 永久白屏）
+function srcdocHasContent(html) {
+  if (!html) return false
+  const body = html
+    .replace(/<head\b[\s\S]*?<\/head>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+  return /[^\s<>]/.test(body.replace(/<[^>]+>/g, '')) ||
+    /<(img|svg|picture|canvas|video|audio|iframe|object|embed)\b/i.test(body)
+}
+
+// iframe 文档是否已出现可渲染正文（与 srcdocHasContent 口径一致）
+function hasRenderableDoc(doc) {
+  if (!doc?.body) return false
+  if ((doc.body.textContent || doc.body.innerText || '').trim()) return true
+  return !!doc.body.querySelector('img, svg, picture, canvas, video, audio, iframe, object, embed')
 }
 
 async function loadBlock(idx) {
@@ -276,11 +299,24 @@ async function loadBlock(idx) {
       // foliate 的 load() 已把章节内图片/样式等资源替换为同源 blob URL，
       // 这里把 HTML 读出作为 srcdoc，让主文档内联渲染（资源仍走 blob URL），兼容性最好。
       block.srcdoc = null
+      block.expectEmpty = null
       if (typeof src === 'string' && src.startsWith('blob:')) {
         try {
           const res = await fetch(src)
-          if (res.ok) block.srcdoc = await inlineBlobResources(await res.text())
-        } catch { /* fetch 失败则回退：直接用 :src 加载 blob URL */ }
+          if (!res.ok) throw new Error('fetch blob failed')
+          block.srcdoc = await inlineBlobResources(await res.text())
+          block.expectEmpty = !srcdocHasContent(block.srcdoc)
+        } catch {
+          // 少数 iOS WKWebView 无法 fetch(blob:)，回退用原始章节文档序列化出正文，
+          // 避免退化到 blob: iframe 后整章空白
+          try {
+            const doc = await block.sec.createDocument?.()
+            if (doc?.documentElement) {
+              block.srcdoc = await inlineBlobResources(new XMLSerializer().serializeToString(doc))
+              block.expectEmpty = !srcdocHasContent(block.srcdoc)
+            }
+          } catch { /* 仍失败则回退：直接用 :src 加载 blob URL */ }
+        }
       }
       block.loaded = true
       block.loading = false
@@ -387,12 +423,17 @@ function onIframeLoad(block) {
   let tries = 0
   const init = () => {
     // 部分手机 WebView 会先触发一次空 about:blank 的 load，srcdoc 内容尚未落地；
-    // 此时若直接注入样式/测量，会把真实章节误判为空章节并收起高度，导致整章白屏。
-    if (!iframeRefs.has(block.idx) || tries++ > 50) return
+    // iOS WKWebView（飞牛 App）更会在 doc.URL 已是 about:srcdoc 时正文仍未落地。
+    // 此时若直接测量，会把真实章节误判为空章节并收起高度，导致整章白屏。
+    if (!iframeRefs.has(block.idx) || tries++ > 60) return
     nextTick(() => {
       const iframe = iframeRefs.get(block.idx)
       const doc = iframe?.contentDocument
       if (!doc || !doc.body) { setTimeout(init, 80); return }
+      if (block.expectEmpty === false && !hasRenderableDoc(doc)) {
+        setTimeout(init, 80)
+        return
+      }
       if (block.srcdoc && doc.URL === 'about:blank' &&
           !(doc.body.textContent || '').trim() && !doc.querySelector('link, style')) {
         setTimeout(init, 80)
@@ -952,13 +993,13 @@ function measureHeight(block) {
     // srcdoc 尚未落地时 iframe 仍是空 about:blank 文档，不能按空章节收起高度
     if (block.srcdoc && doc.URL === 'about:blank' &&
         !(doc.body.textContent || '').trim() && !doc.querySelector('link, style')) return
+    // iOS WKWebView 中 srcdoc 内容可能晚于 load 事件落地，预期有正文时绝不按空章节收起
+    if (block.expectEmpty === false && !hasRenderableDoc(doc)) return
     // 检测空内容：无文本且无图片等媒体，这类章节通常是 EPUB 里的空白 front matter、
     // 分隔页或转换产生的空节，应当收为 0 高度，避免在阅读器里显示成大片空白纸张。
     // 部分手机浏览器（WKWebView / 国产浏览器）对 iframe 内 innerText 返回空，
     // 误判成空章节会把整章收为 0 高度导致正文全白；优先用 textContent 判断。
-    const text = (doc.body.textContent || doc.body.innerText || '').replace(/\s/g, '')
-    const hasMedia = !!doc.body.querySelector('img, svg, picture, canvas, video, audio')
-    const isEmpty = text.length === 0 && !hasMedia
+    const isEmpty = !hasRenderableDoc(doc)
     if (isEmpty) {
       if (block.height !== 0 || !block.isEmpty) {
         block.height = 0
