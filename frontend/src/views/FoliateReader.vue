@@ -10,6 +10,7 @@
         <span v-if="currentChapterTitle" class="fr-title-sep">·</span>
         <span v-if="currentChapterTitle" class="fr-title-chapter" :title="currentChapterTitle">{{ currentChapterTitle }}</span>
       </div>
+      <span v-if="!isPdf" class="fr-progress-pct">{{ progress }}%</span>
       <div class="fr-spacer" />
       <template v-if="isPdf">
         <button class="fr-icon-btn" title="缩小" @click="pdfZoomOut"><el-icon><ZoomOut /></el-icon></button>
@@ -38,6 +39,17 @@
       <button class="fr-icon-btn mobile-hide" title="全屏" @click="toggleFullscreen">
         <el-icon><FullScreen /></el-icon>
       </button>
+      <!-- 阅读进度条：顶栏下边框，圆点为标记位置 -->
+      <div v-if="!isPdf" class="fr-progress">
+        <div class="fr-progress-fill" :style="{ width: progress + '%' }" />
+        <span
+          v-for="m in annotationMarkers"
+          :key="m.id"
+          class="fr-ann-marker"
+          :class="{ note: m.type === 'note' }"
+          :style="{ left: m.pct + '%' }"
+        ></span>
+      </div>
     </header>
 
     <!-- 移动端选择模式提示条：划线/笔记工具开启后自动进入，长按文字选中即可划线 -->
@@ -246,23 +258,6 @@
         </div>
       </transition>
     </div>
-
-    <!-- 底部进度条 -->
-    <footer class="fr-footer" :class="{ hidden: fullscreen || isPdf }">
-      <span class="fr-percent">{{ progress }}%</span>
-      <div class="fr-progress" @click="onProgressClick">
-        <div class="fr-progress-fill" :style="{ width: progress + '%' }" />
-        <!-- 划线/笔记在进度条上的位置标记点 -->
-        <span
-          v-for="m in annotationMarkers"
-          :key="m.id"
-          class="fr-ann-marker"
-          :class="{ note: m.type === 'note' }"
-          :style="{ left: m.pct + '%' }"
-        ></span>
-      </div>
-      <span class="fr-page-info">{{ pageLabel }}</span>
-    </footer>
 
     <!-- 选区浮动工具条（连续滚动模式下由 iframe 内 mouseup 触发） -->
     <div
@@ -492,7 +487,6 @@ const showToc = ref(false)
 const showSettings = ref(false)
 const fullscreen = ref(false)
 const progress = ref(0)
-const pageLabel = ref('')
 const currentChapterTitle = ref('')     // 当前章节标题（从 TOC 解析）
 const currentChapterIndex = ref(0)      // 当前章节 idx
 const searchOpen = ref(false)
@@ -1062,8 +1056,6 @@ async function flushSave() {
 function onContinuousProgress(p) {
   if (!p) return
   progress.value = anchorPercent(p.index, p.fraction)
-  // 连续滚动无单章内的"页"概念，清空旧分页的标签
-  pageLabel.value = ''
   // 章节切换或跨目录锚点时更新标题
   updateChapterTitle(p.index, p.fraction)
   scheduleSave(p.index, p.fraction)
@@ -1148,11 +1140,6 @@ async function jumpToCfi(cfi) {
       updateChapterTitle(resolved.index)
     }
   } catch (e) { console.warn('jumpToCfi failed', e) }
-}
-function onProgressClick(ev) {
-  const rect = ev.currentTarget.getBoundingClientRect()
-  const frac = (ev.clientX - rect.left) / rect.width
-  activeReader()?.scrollToFraction?.(Math.min(1, Math.max(0, frac)))
 }
 
 // ============ 搜索（Phase 1 暂禁用：依赖 foliate CFI 搜索，连续滚动架构下未适配） ============
@@ -2399,33 +2386,28 @@ onBeforeUnmount(() => {
   background: #f8fafc; border-radius: 6px; padding: 6px 8px;
 }
 
-.fr-footer {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 8px 18px;
-  background: rgba(255, 255, 255, 0.9);
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
-  font-size: 13px;
+/* 顶栏进度数值 */
+.fr-progress-pct {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: #64748b;
-  z-index: 5;
 }
-.fr-footer.hidden { display: none; }
-.fr-percent { width: 38px; text-align: right; }
+/* 阅读进度条：顶栏下边框，纯展示不交互 */
 .fr-progress {
-  flex: 1;
-  height: 6px;
-  border-radius: 6px;
-  background: #e2e8f0;
-  /* 标记点需溢出轨道显示，去掉 hidden，圆角改由 fill 自身承担 */
-  overflow: visible;
-  position: relative;
-  cursor: pointer;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  z-index: 6;
+  background: rgba(0, 0, 0, 0.08);
 }
 .fr-progress-fill {
   height: 100%;
-  border-radius: 6px;
+  border-radius: 0 2px 2px 0;
   background: var(--app-gradient, linear-gradient(135deg, #6366f1, #8b5cf6));
+  transition: width 0.15s ease;
 }
 /* 进度条上的划线/笔记位置标记点 */
 .fr-ann-marker {
@@ -2534,16 +2516,9 @@ onBeforeUnmount(() => {
 .fr-slide-enter-from.fr-drawer-left, .fr-slide-leave-to.fr-drawer-left { transform: translateX(-100%); }
 .fr-slide-enter-from.fr-drawer-right, .fr-slide-leave-to.fr-drawer-right { transform: translateX(100%); }
 
-/* 手机端进度栏与翻页栏同色系，深色主题下不刺眼 */
+/* 手机端进度条稍加高便于点按，深色主题下标记点不刺眼 */
 @media (max-width: 768px) {
-  .fr-footer {
-    background: color-mix(in srgb, var(--cr-paper, #fff) 92%, transparent);
-    border-top-color: color-mix(in srgb, var(--cr-fg, #1f2937) 10%, transparent);
-    color: var(--cr-fg, #64748b);
-    padding-top: 4px;
-    padding-bottom: 6px;
-  }
-  .fr-progress { background: color-mix(in srgb, var(--cr-fg, #1f2937) 16%, transparent); }
+  .fr-progress { height: 4px; }
   .fr-ann-marker { box-shadow: 0 0 0 1.5px var(--cr-paper, #fff); }
 }
 </style>
