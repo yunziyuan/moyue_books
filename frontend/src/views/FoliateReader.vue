@@ -182,6 +182,7 @@
               </el-radio-group>
             </div>
           </template>
+          <div v-if="isMobile" class="fr-setting-tip">翻页方式：轻点屏幕上半部分向上翻一页，轻点下半部分向下翻一页；也可直接上下滑动阅读</div>
         </div>
       </aside>
     </transition>
@@ -236,6 +237,14 @@
       <!-- 翻页热区：滚动模式下作为"上一节/下一节"快捷翻页，分页模式下作为翻页按钮 -->
       <div v-show="!isPdf" class="fr-page-zone left" :class="{ disabled: selToolbar.visible }" @click="prevPage" />
       <div v-show="!isPdf" class="fr-page-zone right" :class="{ disabled: selToolbar.visible }" @click="nextPage" />
+
+      <!-- 手机端首次进入的翻页引导：短暂显示后自动淡出，不常驻遮挡正文 -->
+      <transition name="fr-hint">
+        <div v-if="tapHintVisible" class="fr-tap-hint">
+          <span><el-icon><ArrowUp /></el-icon>轻点上半屏 · 上一页</span>
+          <span><el-icon><ArrowDown /></el-icon>轻点下半屏 · 下一页</span>
+        </div>
+      </transition>
     </div>
 
     <!-- 底部进度条 -->
@@ -442,7 +451,7 @@
 import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft, ArrowRight, List, Search, Setting, FullScreen, Close, Loading, Notebook, Delete, ZoomIn, ZoomOut, Microphone, CaretRight, Aim, Back, Right, VideoPlay, VideoPause } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, ArrowUp, ArrowDown, List, Search, Setting, FullScreen, Close, Loading, Notebook, Delete, ZoomIn, ZoomOut, Microphone, CaretRight, Aim, Back, Right, VideoPlay, VideoPause } from '@element-plus/icons-vue'
 
 import PdfReader from './PdfReader.vue'
 import ScrollContinuousReader from './ScrollContinuousReader.vue'
@@ -1097,10 +1106,32 @@ function nextPage() {
 }
 // 手机端轻点屏幕上半部分向上翻、下半部分向下翻（由内容阅读器上报，避免覆盖层影响原生滑动与选词）
 function onTapTurn(dir) {
+  hideTapHint()
   if (!isMobile.value || selectMode.value || selToolbar.value.visible || currentTool.value) return
   if (dir < 0) prevPage()
   else nextPage()
 }
+
+// 手机端首次进入时的翻页引导：只提示一次，短暂显示后自动淡出，不常驻遮挡正文
+const TAP_HINT_KEY = 'reader_tap_hint_shown_v1'
+const tapHintVisible = ref(false)
+let tapHintTimer = null
+function hideTapHint() {
+  tapHintVisible.value = false
+  if (tapHintTimer) { clearTimeout(tapHintTimer); tapHintTimer = null }
+}
+function maybeShowTapHint() {
+  if (!isMobile.value) return
+  try {
+    if (localStorage.getItem(TAP_HINT_KEY)) return
+    localStorage.setItem(TAP_HINT_KEY, '1')
+  } catch { /* 忽略存储异常 */ }
+  tapHintVisible.value = true
+  tapHintTimer = setTimeout(hideTapHint, 2800)
+}
+watch(loading, (val) => {
+  if (!val) setTimeout(maybeShowTapHint, 200)
+}, { once: true })
 // 搜索结果跳转：与 goToHref 同理，azw3/MOBI 的解析是异步的，需要 await
 async function jumpToCfi(cfi) {
   if (!cfi) return
@@ -1830,6 +1861,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  hideTapHint()
   document.removeEventListener('keydown', onKey)
   document.removeEventListener('mousedown', onDocMouseDown)
   window.removeEventListener('pagehide', onPageHide)
@@ -2009,9 +2041,42 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
+/* 手机端首次进入的翻页引导：短暂显示后自动淡出，pointer-events:none 不拦截点击 */
+.fr-tap-hint {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 25;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 22px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.fr-tap-hint span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.fr-tap-hint :deep(.el-icon) {
+  font-size: 16px;
+  color: #93c5fd;
+}
+.fr-hint-enter-active, .fr-hint-leave-active { transition: opacity 0.3s ease, transform 0.3s ease; }
+.fr-hint-enter-from, .fr-hint-leave-to { opacity: 0; transform: translate(-50%, -46%); }
+
 @media (max-width: 768px) {
   /* 手机端改为轻点上半屏/下半屏翻页，隐藏左右热区 */
   .fr-page-zone { display: none; }
+  .fr-tap-hint { display: flex; }
 }
 
 /* 选区浮动工具条 */
