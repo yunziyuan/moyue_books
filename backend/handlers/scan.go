@@ -117,6 +117,7 @@ func ScanFolder(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	explicitCategory := strings.TrimSpace(req.Category)
 
 	// 任务通道、待入库通道与结果通道
 	jobs := make(chan string, numWorkers)
@@ -136,7 +137,7 @@ func ScanFolder(c *gin.Context) {
 					return
 				default:
 				}
-				pb, err := processBookFile(uid, f, dir, strings.TrimSpace(req.Category))
+				pb, err := processBookFile(uid, f, dir, explicitCategory)
 				if err != nil {
 					sendResult(results, ctx, importResult{state: "failed", current: pb.rel})
 					continue
@@ -158,14 +159,20 @@ func ScanFolder(c *gin.Context) {
 		close(pending)
 	}()
 
-	// 单一 DB 写者：串行查重 + 入库（与 config.DB 单连接池配合，从根本上消除锁冲突）
+	// 单一 DB 写者：串行建分类 + 查重 + 入库（与 config.DB 单连接池配合，从根本上消除锁冲突）
 	go func() {
 		defer close(results) // 写者结束即关闭 results，消费者自然退出
+		autoCategories := map[string]bool{}
 		for pb := range pending {
 			select {
 			case <-ctx.Done():
 				return
 			default:
+			}
+			// 未指定分类时按一级目录名自动新增分类（去重，避免重复查询）
+			if explicitCategory == "" && pb.book.Category != "" && !autoCategories[pb.book.Category] {
+				ensureCategory(uid, pb.book.Category)
+				autoCategories[pb.book.Category] = true
 			}
 			state, _ := createBookRecord(uid, pb)
 			sendResult(results, ctx, importResult{state: state, current: pb.rel})
@@ -287,6 +294,10 @@ func processBookFile(uid uint, srcPath, baseDir, category string) (pendingBook, 
 	tagsJSON, _ := json.Marshal(meta.Tags)
 
 	rel, _ := filepath.Rel(baseDir, srcPath)
+	// 未指定分类时按相对扫描根目录的一级目录名归类
+	if category == "" {
+		category = firstDirCategory(rel, baseDir)
+	}
 	book := models.Book{
 		UserID:      uid,
 		Title:       baseName,
@@ -347,4 +358,35 @@ func copyLocalFile(src, dst string) error {
 	defer out.Close()
 	_, err = io.Copy(out, in)
 	return err
+}
+
+// firstDirCategory 从文件相对扫描根目录的路径推导「一级目录名称」作为分类名。
+// 文件位于子目录（含多级）时取第一级子目录名；直接位于扫描根目录时取根目录名。
+func firstDirCategory(rel, baseDir string) string {
+	rel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
+	parts := strings.Split(strings.Trim(rel, "/"), "/")
+	name := filepath.Base(baseDir)
+	if len(parts) > 1 && parts[0] != "" && parts[0] != "." {
+		name = parts[0]
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == "/" || name == string(filepath.Separator) {
+		return ""
+	}
+	// 与 models.Category.Name / models.Book.Category 的 size:128 保持一致
+	if runes := []rune(name); len(runes) > 128 {
+		name = string(runes[:128])
+	}
+	return name
+}
+
+// ensureCategory 幂等创建分类记录（用户级按名称唯一），供扫描自动归类使用。
+// 调用方应在单一 DB 写者中执行，避免并发写入冲突。
+func ensureCategory(uid uint, name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	cat := models.Category{UserID: uid, Name: name}
+	config.DB.Where("user_id = ? AND name = ?", uid, name).FirstOrCreate(&cat)
 }

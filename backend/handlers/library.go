@@ -428,8 +428,18 @@ func runLibraryScan(lib *models.Library, emit func(event string, data map[string
 
 	go func() {
 		defer close(results)
+		autoCategories := map[string]bool{}
 		for pb := range pending {
-			res := importLibraryBook(uid, pb, lib.Category, existingByPath, summary)
+			cat := lib.Category
+			// 媒体库未绑定分类时，按一级目录名自动新增分类并归入
+			if cat == "" {
+				cat = firstDirCategory(pb.rel, baseDir)
+				if cat != "" && !autoCategories[cat] {
+					ensureCategory(uid, cat)
+					autoCategories[cat] = true
+				}
+			}
+			res := importLibraryBook(uid, pb, cat, existingByPath, summary)
 			select {
 			case results <- res:
 			case <-ctx.Done():
@@ -573,7 +583,7 @@ func buildLibraryPending(uid uint, srcPath, baseDir string, libID uint) (libPend
 }
 
 // importLibraryBook 在串行写者中执行去重 / 入库 / 更新。
-// libCategory 为媒体库绑定的分类（可能为空），非空时入库图书归属该分类。
+// libCategory 为最终分类：媒体库绑定分类优先，未绑定时由调用方按一级目录名推导。
 func importLibraryBook(uid uint, pb libPending, libCategory string, existingByPath map[string]*existingBook, sum *libraryScanSummary) libResult {
 	ex, found := existingByPath[pb.path]
 	if !found {

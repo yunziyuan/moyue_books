@@ -37,4 +37,4 @@ ctl_stop              = true
 desktop_uidir         = ui
 desktop_applaunchname = moyue.Application
 # 更新日志（升级时同步更新，应用中心展示）
-changelog             = 1.0.7: 1. 新增公开书源，支持检索古登堡计划、Internet Archive、arXiv、Open Library 及自建 OPDS / Calibre-Web 并导入入库 2. 新增应用内 App 下载页面，提供安卓客户端下载入口 3. 优化电脑端阅读界面与翻页效果，新增上下翻页、角翻页及进度显示优化 4. 优化手机端显示与浏览器阅读兼容性 5. 新增使用说明，优化启动脚本与端口访问限制 6. 修复若干已知问题
+changelog             = 1.0.7: 1. 新增公开书源，支持检索古登堡计划、Internet Archive、arXiv、Open Library 及自建 OPDS / Calibre-Web 并导入入库 2. 新增应用内 App 下载页面，提供安卓客户端下载入口 3. 优化电脑端阅读界面与翻页效果，新增上下翻页、角翻页及进度显示优化 4. 优化手机端显示与浏览器阅读兼容性 5. 新增使用说明，优化启动脚本与端口访问限制 6. 媒体库与导入按文件夹扫描时，未指定分类可按一级目录名称自动新建分类并归类 7. 修复若干已知问题

@@ -123,7 +123,7 @@
         <el-form-item label="归类分类">
           <el-select
             v-model="form.category"
-            placeholder="不指定（入库后分类为空）"
+            placeholder="不指定（按一级目录自动建分类）"
             clearable
             filterable
             allow-create
@@ -132,7 +132,7 @@
           >
             <el-option v-for="c in categoryOptions" :key="c" :label="c" :value="c" />
           </el-select>
-          <span class="form-hint">扫描入库的图书将归入该分类</span>
+          <span class="form-hint">不指定时，按扫描目录下的一级目录名称自动新增分类并归类</span>
         </el-form-item>
       </el-form>
       <template #footer>

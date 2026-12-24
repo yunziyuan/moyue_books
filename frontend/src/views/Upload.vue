@@ -8,7 +8,7 @@
       <span class="import-cat-label">归类分类</span>
       <el-select
         v-model="category"
-        placeholder="不指定（导入后分类为空）"
+        placeholder="不指定（按一级目录自动建分类）"
         clearable
         filterable
         allow-create
@@ -17,7 +17,7 @@
       >
         <el-option v-for="c in categoryOptions" :key="c" :label="c" :value="c" />
       </el-select>
-      <span class="form-hint">导入的图书将归入所选分类</span>
+      <span class="form-hint">扫描文件夹时如不指定，将按一级目录名称自动新增分类并归类</span>
     </div>
 
     <div class="upload-card cardIn">
