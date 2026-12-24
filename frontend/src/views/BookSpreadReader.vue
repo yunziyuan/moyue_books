@@ -84,8 +84,14 @@ const emit = defineEmits(['progress', 'ready', 'selection', 'selection-clear', '
 const GAP = 0       // 双栏之间不留空隙，只用一条中线分隔
 const OUTER = 20    // 最小留白
 const SCALE = 0.94  // 书本相对可用区域的整体缩放，四周留出适当页面空白
-const TURN_MS = 1350   // 对标 turn.js steve-jobs 示例的 1500ms 慢速立体翻页
+const TURN_MS = 850    // 立体翻页时长：保留纸质手感，同时减少连续合成帧数
 const MAX_STACK = 14   // 书口最大厚度（px）
+// 常量 DOM 窗口：4 个 iframe 各只保留当前位置附近的若干章，
+// 避免大书随阅读进度把整本 DOM（含多列盒与图片）无限累积到 4 份文档里，
+// 造成 scrollWidth 过大、内存与 3D 合成层超限而出现翻页花屏/卡顿。
+const INITIAL_SECTIONS = 8     // 首屏只排版前 8 章
+const WINDOW_SECTIONS = 16     // 单个 iframe 同时排版的章节上限
+const WINDOW_SHIFT = 8         // 每次向前滑动的章节数（须小于 WINDOW_SECTIONS 以保证窗口重叠）
 
 const ANN_CSS = `
 .fr-ann { cursor: pointer; border-radius: 2px; }
@@ -151,14 +157,15 @@ let turnFinish = null
 let leafWarmTimer = null
 let leafWarmHandle = null
 
-// 渐进式加载：整书按章节分批解析并追加到 iframe body 末尾。
-// CSS 多列布局下，末尾追加不会改变已有章节的列位置，因此当前页始终稳定。
-const INITIAL_SECTIONS = 8      // 首屏只排版前 8 章（约 150–300KB），其余空闲时按批追加
+// 渐进式解析 + 恒定窗口排版：章节先惰性解析进缓存，iframe 只排版当前窗口内的章节。
 const parsedSections = new Map()  // section index -> { styles, body }
 const parsePromises = new Map()   // section index -> Promise
-let initialSectionCount = 0
-let loadedSectionCount = 0
-let appendBusy = false
+const sectionGlobalStarts = new Map() // section index -> 该章在全书中的起始列号（窗口滑动时递推）
+let loadedSectionCount = 0        // 已解析到的最大章节数（单调增）
+let windowStart = 0               // 当前 DOM 窗口起始章节
+let windowEnd = 0                 // 当前 DOM 窗口结束章节（不含）
+let windowBasePage = 0            // 窗口起始章节对应的全局列号
+let localPageCount = 1            // 当前窗口内的列数
 let appendTail = Promise.resolve()
 let appendStopped = false
 let appendIdleHandle = null
@@ -238,8 +245,7 @@ function buildInitialHtml(count) {
   return stripScripts(`<!doctype html><html><head><meta charset="utf-8"><style id="__book_font_style">${readerFontCss()}</style><style id="__book_section_styles">${styles.join('\n')}</style></head><body>${bodies.join('')}</body></html>`)
 }
 
-// 首屏只排版前若干章，其余章节在空闲时按批追加到 iframe body 末尾。
-// CSS 多列布局下，末尾追加不会改变已有章节的列位置，因此当前页与章节起点始终稳定。
+// 首屏只排版前若干章，其余章节惰性解析进缓存，DOM 只保留滑动窗口内的章节。
 async function buildDocument() {
   loading.value = true
   error.value = ''
@@ -251,9 +257,13 @@ async function buildDocument() {
   leafUrl.value = ''
   parsedSections.clear()
   parsePromises.clear()
+  sectionGlobalStarts.clear()
   appendStopped = false
-  initialSectionCount = 0
   loadedSectionCount = 0
+  windowStart = 0
+  windowEnd = 0
+  windowBasePage = 0
+  localPageCount = 1
   initialReady = false
   clearTimeout(leafWarmTimer)
   clearTimeout(appendTimer)
@@ -269,7 +279,7 @@ async function buildDocument() {
   try {
     const firstCount = Math.min(props.sections.length, INITIAL_SECTIONS)
     for (let i = 0; i < firstCount; i++) await parseSection(i)
-    initialSectionCount = firstCount
+    windowEnd = firstCount
     loadedSectionCount = firstCount
     const html = buildInitialHtml(firstCount)
     if (currentUrl) URL.revokeObjectURL(currentUrl)
@@ -282,93 +292,240 @@ async function buildDocument() {
   }
 }
 
-// 把某个 iframe 同步到已加载章节数（追加缺失章节的样式与正文，并补上对应批注）
-function syncFrameTo(frame, targetTo) {
-  const doc = frame?.contentDocument
-  if (!doc?.body || !doc.__bookReady) return
-  if (doc.__loadedSections == null) doc.__loadedSections = initialSectionCount
-  const start = doc.__loadedSections
-  if (start >= targetTo) return
-  const slice = []
-  for (let i = start; i < targetTo; i++) {
-    const s = parsedSections.get(i)
-    if (!s) return  // 尚未解析完，留待下次同步
-    slice.push(s)
-  }
+function allFrames() {
+  return [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]
+}
+
+function appendSectionStyles(doc, slice) {
   const css = slice.map(s => s.styles).filter(Boolean).join('\n')
-  if (css) {
-    let sel = doc.getElementById('__book_section_styles')
-    if (!sel) { sel = doc.createElement('style'); sel.id = '__book_section_styles'; doc.head?.appendChild(sel) }
-    sel.appendChild(doc.createTextNode('\n' + css))
+  if (!css) return
+  let sel = doc.getElementById('__book_section_styles')
+  if (!sel) {
+    sel = doc.createElement('style')
+    sel.id = '__book_section_styles'
+    doc.head?.appendChild(sel)
   }
-  doc.body.insertAdjacentHTML('beforeend', slice.map(s => s.body).join(''))
-  doc.__loadedSections = targetTo
+  sel.appendChild(doc.createTextNode('\n' + css))
+}
+
+function applyAnnotationsInRange(frame, start, end) {
   for (const ann of props.annotations || []) {
     let pos = null
     try { pos = JSON.parse(ann.position || '{}') } catch { /* noop */ }
-    if (pos?.kind === 'cr' && pos.index >= start && pos.index < targetTo) {
+    if (pos?.kind === 'cr' && pos.index >= start && pos.index < end) {
       applyAnnotationToFrame(frame, ann)
     }
   }
 }
 
-function syncAllFrames(targetTo) {
-  for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
-    syncFrameTo(frame, targetTo)
+// 把单个 iframe 的正文同步到 [from, to) 窗口；高频路径只裁头部 + 补尾部，
+// 避免整本 DOM 累积，也避免每次重建全文档带来的重排。
+function syncFrameWindow(frame, from, to, parsedTo) {
+  const doc = frame?.contentDocument
+  if (!doc?.body || !doc.__bookReady) return
+  const availTo = Math.min(to, parsedTo)
+  if (availTo <= from) return
+  const nodes = Array.from(doc.querySelectorAll('.book-section'))
+  const curFrom = nodes.length ? Number(nodes[0].dataset.index) : from
+  const curTo = nodes.length ? Number(nodes[nodes.length - 1].dataset.index) + 1 : from
+  const continuous = nodes.length === curTo - curFrom
+  // 窗口与现有内容完全不重叠（如目录跳转到远处）时走重建，
+  // 避免把中间的几十章全部插入 DOM
+  const disjoint = !nodes.length || from >= curTo || availTo <= curFrom
+
+  if (disjoint || !continuous || from < curFrom || curTo > availTo) {
+    for (const n of nodes) n.remove()
+    const slice = []
+    for (let i = from; i < availTo; i++) {
+      const s = parsedSections.get(i)
+      if (!s) break
+      slice.push(s)
+    }
+    appendSectionStyles(doc, slice)
+    if (slice.length) doc.body.insertAdjacentHTML('beforeend', slice.map(s => s.body).join(''))
+    applyAnnotationsInRange(frame, from, from + slice.length)
+    doc.__windowFrom = from
+    doc.__windowTo = from + slice.length
+    return
+  }
+
+  if (from > curFrom) {
+    for (const n of nodes) {
+      if (Number(n.dataset.index) < from) n.remove()
+    }
+    doc.__windowFrom = from
+  }
+  if (availTo > curTo) {
+    const slice = []
+    for (let i = curTo; i < availTo; i++) {
+      const s = parsedSections.get(i)
+      if (!s) return
+      slice.push(s)
+    }
+    appendSectionStyles(doc, slice)
+    doc.body.insertAdjacentHTML('beforeend', slice.map(s => s.body).join(''))
+    applyAnnotationsInRange(frame, curTo, availTo)
+    doc.__windowTo = availTo
   }
 }
 
-// 串行追加一批章节：每章解析后让出主线程，避免大书长时间卡顿
+// 测量当前窗口的列数与章节起点，并记录各章在全书中的全局列号
+function measureWindow(doc, basePage) {
+  const sw = doc.body.scrollWidth || pageWidth.value
+  localPageCount = Math.max(1, Math.round(sw / pageWidth.value))
+  const starts = measureSectionStarts(doc)
+  if (starts) {
+    for (let k = 0; k < starts.length; k++) {
+      sectionGlobalStarts.set(windowStart + k, basePage + starts[k])
+    }
+  }
+  pageCount.value = basePage + localPageCount
+}
+
+function rebuildWindow(newStart, newEnd, basePage) {
+  windowStart = newStart
+  windowEnd = Math.min(newEnd, loadedSectionCount)
+  windowBasePage = basePage
+  cachedSectionStarts = null
+  for (const frame of allFrames()) {
+    syncFrameWindow(frame, newStart, newEnd, loadedSectionCount)
+  }
+  const doc = leftFrame.value?.contentDocument
+  if (doc?.body) {
+    measureWindow(doc, windowBasePage)
+    applyPages(true)
+    emitProgress()
+  }
+}
+
+// 向前滑动窗口：新起点落在旧窗口内，其全局列号已在 sectionGlobalStarts 中，
+// 因此全局页码保持连续，无需一次性测量整本书。
+function slideWindowForward() {
+  if (appendStopped || !rootEl.value || flipping.value || loading.value) return false
+  if (windowEnd >= props.sections.length) return false
+  const newStart = Math.min(windowStart + WINDOW_SHIFT, Math.max(0, props.sections.length - WINDOW_SECTIONS))
+  if (newStart <= windowStart || newStart >= windowEnd) return false
+  const newEnd = Math.min(props.sections.length, newStart + WINDOW_SECTIONS)
+  const base = sectionGlobalStarts.get(newStart)
+  if (base == null) return false
+  for (let i = windowEnd; i < newEnd; i++) {
+    if (!parsedSections.has(i)) return false
+  }
+  rebuildWindow(newStart, newEnd, base)
+  return true
+}
+
+function maybeSlideWindow() {
+  if (flipping.value || loading.value || appendStopped) return
+  const localPage = page.value - windowBasePage
+  if (windowEnd < props.sections.length &&
+      localPage > localPageCount * 0.55 &&
+      windowStart + WINDOW_SHIFT < windowEnd) {
+    slideWindowForward()
+  }
+}
+
+// 串行解析一批章节进缓存；窗口未满时才扩展 DOM，绝不让 DOM 随阅读进度无限增长。
 function enqueueAppend(count) {
   appendTail = appendTail.then(() => appendBatch(count)).catch(() => {})
   return appendTail
 }
 
+function extendWindowToLoaded() {
+  const extendTo = Math.min(props.sections.length, Math.max(windowEnd, Math.min(loadedSectionCount, windowStart + WINDOW_SECTIONS)))
+  if (extendTo <= windowEnd) return
+  for (const frame of allFrames()) {
+    syncFrameWindow(frame, windowStart, extendTo, loadedSectionCount)
+  }
+  windowEnd = extendTo
+  const doc = leftFrame.value?.contentDocument
+  if (doc?.body) measureWindow(doc, windowBasePage)
+}
+
+// 翻页动画期间不解析、不插入 DOM，避免与大书 3D 合成争抢主线程
+async function waitForFlipEnd() {
+  const deadline = performance.now() + 5000
+  while (flipping.value && !appendStopped && rootEl.value && performance.now() < deadline) {
+    await new Promise(r => setTimeout(r, 30))
+  }
+}
+
 async function appendBatch(count) {
   if (appendStopped || !rootEl.value) return
+  await waitForFlipEnd()
+  if (appendStopped || !rootEl.value || flipping.value) return
   const from = loadedSectionCount
   const to = Math.min(props.sections.length, from + count)
   if (to <= from) return
   for (let i = from; i < to; i++) {
     if (appendStopped || !rootEl.value) return
+    if (flipping.value) await waitForFlipEnd()
+    if (appendStopped || !rootEl.value || flipping.value) return
     await parseSection(i)
     await new Promise(r => setTimeout(r, 0))
   }
-  if (appendStopped || !rootEl.value) return
+  if (appendStopped || !rootEl.value || flipping.value) return
   loadedSectionCount = to
-  syncAllFrames(to)
-  const doc = leftFrame.value?.contentDocument
-  if (doc?.body) {
-    // 仅测量新增章节的起点，已有章节列位置不变；同步更新总页数
-    if (!cachedSectionStarts) measureSectionStarts(doc)
-    const bodyRect = doc.body.getBoundingClientRect()
-    const bodyScrollLeft = doc.body.scrollLeft
-    for (let i = from; i < to; i++) {
-      const el = doc.querySelector(`.book-section[data-index="${i}"]`)
-      if (!el) continue
-      const x = el.getBoundingClientRect().left - bodyRect.left + bodyScrollLeft
-      cachedSectionStarts[i] = Math.max(0, Math.floor(x / pageWidth.value))
-    }
-    pageCount.value = Math.max(1, Math.round((doc.body.scrollWidth || pageWidth.value) / pageWidth.value))
-  }
+  extendWindowToLoaded()
 }
 
-// 按需加载：确保加载至 index 章（含少量缓冲），供目录/进度/TTS 跳转及翻到已加载末尾时使用
+// 按需加载：确保解析至 index 章（含少量缓冲），供目录/进度/TTS 跳转及窗口滑动使用
 async function ensureSectionsUpTo(index) {
-  const target = Math.min(props.sections.length, index + 3)
+  const target = Math.min(props.sections.length, Math.max(0, index + 3))
   while (loadedSectionCount < target && !appendStopped && rootEl.value) {
     await enqueueAppend(Math.min(8, target - loadedSectionCount))
   }
 }
 
+// 把窗口移动到包含 index 章的位置，并返回该章的全局起始列号。
+// 目标章从未进入窗口时，仅用 leftFrame 逐窗口递推测量，避免一次性排版整本书。
+async function moveWindowToSection(index) {
+  const target = Math.min(props.sections.length - 1, Math.max(0, index || 0))
+  await ensureSectionsUpTo(target)
+  const doc = leftFrame.value?.contentDocument
+  if (!rootEl.value || !doc?.body || !doc.__bookReady) return null
+  if (sectionGlobalStarts.get(target) == null) {
+    let guard = 0
+    while (!sectionGlobalStarts.has(target) && guard++ <= props.sections.length) {
+      const from = windowStart
+      const to = Math.min(props.sections.length, from + WINDOW_SECTIONS)
+      if (to < props.sections.length) await ensureSectionsUpTo(to - 1)
+      if (!rootEl.value) return null
+      syncFrameWindow(leftFrame.value, from, to, loadedSectionCount)
+      windowEnd = Math.max(windowEnd, Math.min(to, loadedSectionCount))
+      const starts = measureSectionStarts(doc)
+      if (starts) {
+        for (let k = 0; k < starts.length; k++) {
+          sectionGlobalStarts.set(from + k, windowBasePage + starts[k])
+        }
+      }
+      if (to >= props.sections.length) break
+      const nextStart = Math.min(from + WINDOW_SHIFT, Math.max(0, props.sections.length - WINDOW_SECTIONS))
+      if (nextStart <= from) break
+      const nextBase = sectionGlobalStarts.get(nextStart)
+      if (nextBase == null) break
+      windowBasePage = nextBase
+      windowStart = nextStart
+      windowEnd = Math.max(windowEnd, Math.min(props.sections.length, nextStart + WINDOW_SECTIONS, loadedSectionCount))
+    }
+  }
+  const gStart = sectionGlobalStarts.get(target)
+  const newStart = Math.max(0, Math.min(target - 2, props.sections.length - WINDOW_SECTIONS))
+  const base = sectionGlobalStarts.get(newStart)
+  if (gStart == null || base == null) return null
+  rebuildWindow(newStart, Math.min(props.sections.length, newStart + WINDOW_SECTIONS), base)
+  return gStart
+}
+
 function scheduleIdleAppend() {
-  if (appendStopped || loadedSectionCount >= props.sections.length || !rootEl.value) return
+  if (appendStopped || !rootEl.value) return
   clearTimeout(appendTimer)
   if (appendIdleHandle != null && typeof cancelIdleCallback === 'function') cancelIdleCallback(appendIdleHandle)
   const run = () => {
     appendIdleHandle = null
     appendTimer = null
     if (appendStopped || !rootEl.value || flipping.value || loading.value) return
+    maybeSlideWindow()
     const remaining = props.sections.length - loadedSectionCount
     if (remaining <= 0) return
     enqueueAppend(Math.min(4, remaining)).then(() => {
@@ -388,11 +545,17 @@ async function finishInitialLoad() {
   clearTimeout(loadGuardTimer)
   emit('progress', lastProgress)
   const restoreIdx = Math.min(props.sections.length - 1, Math.max(0, props.initialIndex || 0))
-  if (restoreIdx >= loadedSectionCount) {
-    await ensureSectionsUpTo(restoreIdx)
-    if (!rootEl.value) return
-  }
-  measurePages()
+  const doc = leftFrame.value?.contentDocument
+  if (doc?.body) measureWindow(doc, windowBasePage)
+  const gStart = await moveWindowToSection(restoreIdx)
+  if (!rootEl.value) return
+  const start = gStart ?? (windowBasePage + (cachedSectionStarts?.[Math.max(0, restoreIdx - windowStart)] ?? 0))
+  const next = sectionGlobalStarts.get(restoreIdx + 1) ?? (pageCount.value + 1)
+  const span = Math.max(1, next - start)
+  const restorePage = start + (props.initialFraction || 0) * (span - 1)
+  page.value = Math.min(pageCount.value - 1, Math.max(0, Math.round(restorePage)))
+  applyPages(true)
+  emitProgress()
   loading.value = false
   emit('ready')
   warmLeafFrames()
@@ -612,16 +775,16 @@ function bindDocEvents(frame) {
   })
 }
 
+// target 为全书全局列号，转换为当前窗口内的局部列号后再滚动。
 function applyPage(frame, target, force = false) {
   const doc = frame?.contentDocument
   if (!doc?.body) return
-  const max = Math.max(0, pageCount.value - 1)
-  const p = Math.min(max, Math.max(0, target))
+  const p = Math.min(Math.max(0, target - windowBasePage), Math.max(0, localPageCount - 1))
   const width = pageWidth.value
   const previous = framePageState.get(frame)
-  if (!force && previous?.doc === doc && previous.page === p && previous.width === width) return
+  if (!force && previous?.doc === doc && previous.page === p && previous.width === width && previous.base === windowBasePage) return
   doc.body.scrollLeft = p * width
-  framePageState.set(frame, { doc, page: p, width })
+  framePageState.set(frame, { doc, page: p, width, base: windowBasePage })
 }
 
 function applyPages(force = false) {
@@ -653,20 +816,22 @@ function emitProgress() {
   const maxPage = Math.max(0, pageCount.value - 1)
   const ratio = maxPage > 0 ? page.value / maxPage : 0
   const starts = sectionStartPages()
-  let index = 0
+  const localPage = page.value - windowBasePage
+  let localIdx = 0
   let fraction = ratio
   if (starts) {
     for (let i = 0; i < starts.length; i++) {
-      if (starts[i] <= page.value) index = i
+      if (starts[i] <= localPage) localIdx = i
     }
-    const next = starts[index + 1] ?? (pageCount.value + 1)
-    fraction = Math.max(0, Math.min(1, (page.value - starts[index]) / Math.max(1, next - starts[index])))
+    const next = starts[localIdx + 1] ?? (localPageCount + 1)
+    fraction = Math.max(0, Math.min(1, (localPage - starts[localIdx]) / Math.max(1, next - starts[localIdx])))
   } else {
     const raw = Math.min(total, ratio * total)
-    index = Math.min(total - 1, Math.floor(raw))
-    fraction = Math.max(0, Math.min(1, raw - index))
+    localIdx = Math.min(total - 1, Math.floor(raw))
+    fraction = Math.max(0, Math.min(1, raw - localIdx))
   }
-  lastProgress = { index, fraction, totalFraction: ratio }
+  const index = Math.min(total - 1, windowStart + localIdx)
+  lastProgress = { index, fraction, totalFraction: Math.max(0, Math.min(1, (index + fraction) / total)) }
   emit('progress', lastProgress)
 }
 
@@ -678,30 +843,39 @@ function cancelMeasure() {
   measureRafNested = 0
 }
 
+// 字号、行距或窗口尺寸变化后重新测量当前窗口，保持用户停在同一章的相对位置。
 function measurePages(preserveRatio = false) {
   const doc = leftFrame.value?.contentDocument
   if (!doc?.body) return
   cancelMeasure()
   const generation = measureGeneration
-  const oldRatio = pageCount.value > 1 ? page.value / (pageCount.value - 1) : 0
+  const oldLocalPage = page.value - windowBasePage
+  const oldStarts = cachedSectionStarts ? cachedSectionStarts.slice() : null
+  let anchorSec = windowStart
+  let within = 0
+  if (oldStarts?.length) {
+    let idx = 0
+    for (let i = 0; i < oldStarts.length; i++) if (oldStarts[i] <= oldLocalPage) idx = i
+    anchorSec = windowStart + idx
+    const span = Math.max(1, (oldStarts[idx + 1] ?? localPageCount + 1) - oldStarts[idx])
+    within = (oldLocalPage - oldStarts[idx]) / span
+  } else {
+    within = preserveRatio ? 0 : (props.initialFraction || 0)
+    anchorSec = preserveRatio
+      ? windowStart
+      : Math.min(props.sections.length - 1, Math.max(0, props.initialIndex || 0))
+  }
   cachedSectionStarts = null
   const run = () => {
     if (generation !== measureGeneration || doc !== leftFrame.value?.contentDocument) return
-    // 所有布局读取集中在同一帧，后续翻页只消费缓存，不再触碰全书几何信息。
-    const sw = doc.body.scrollWidth || pageWidth.value
-    pageCount.value = Math.max(1, Math.round(sw / pageWidth.value))
-    const starts = measureSectionStarts(doc)
-    const total = props.sections.length || 1
-    let ratio = preserveRatio ? oldRatio : null
-    if (ratio == null) {
-      const idx = Math.min(total - 1, Math.max(0, props.initialIndex || 0))
-      const start = starts?.[idx] ?? Math.round((idx / total) * (pageCount.value - 1))
-      const end = starts?.[idx + 1] ?? pageCount.value
-      const span = Math.max(1, end - start)
-      ratio = (start + (props.initialFraction || 0) * (span - 1)) / Math.max(1, pageCount.value - 1)
-    }
-    ratio = Math.min(1, Math.max(0, ratio))
-    page.value = Math.min(pageCount.value - 1, Math.round(ratio * (pageCount.value - 1)))
+    measureWindow(doc, windowBasePage)
+    const starts = cachedSectionStarts
+    const localIdx = Math.max(0, Math.min((starts?.length || 1) - 1, anchorSec - windowStart))
+    const localStart = starts?.[localIdx] ?? 0
+    const localEnd = starts?.[localIdx + 1] ?? (localPageCount + 1)
+    const globalStart = sectionGlobalStarts.get(anchorSec) ?? (windowBasePage + localStart)
+    const target = globalStart + within * Math.max(0, localEnd - localStart - 1)
+    page.value = Math.min(pageCount.value - 1, Math.max(0, Math.round(target)))
     applyPages(true)
     emitProgress()
   }
@@ -730,9 +904,8 @@ function onTurnFrameLoad(side) {
     if (frame?.contentDocument) frame.contentDocument.__bookReady = true
     updateFontCss(frame)
     injectPageCss(frame)
-    // 书叶 iframe 加载的是首屏 blob，需要补齐首屏之后追加的章节
-    syncFrameTo(frame, loadedSectionCount)
-    applyAllAnnotations(frame)
+    // 书叶 iframe 加载的是首屏 blob，同步到当前窗口（含批注）
+    syncFrameWindow(frame, windowStart, windowEnd, loadedSectionCount)
     turnLoadedFrames++
     if (pendingTurnCols) {
       applyPage(turnFrontFrame.value, pendingTurnCols.front, true)
@@ -741,23 +914,27 @@ function onTurnFrameLoad(side) {
   })
 }
 
-// 对标 turn.js steve-jobs 的立体翻页：书叶绕书脊 3D 旋转，正反面显示真实书页，
-// 折痕明暗、内阴影与书叶投影随旋转角度实时变化（对应 turn.js 的 inner/outer-gradient 与 elevation）。
+// 立体翻页：书叶绕书脊 3D 旋转，折痕明暗/内阴影随角度变化。
+// 每帧只更新 transform 角度与 opacity 变量（均为合成器属性），静态渐变不再重绘，
+// 避免大书翻页时每帧重算 gradient/box-shadow 导致花屏和掉帧。
+let lastPastHalf = null
 function setTurnVars(angle, fold) {
   const host = turnHost.value
   if (!host) return
   // 超过 90° 后显式切换正反面，避免 Safari 对 iframe 的 backface-visibility 处理不一致
   const pastHalf = Math.abs(angle) >= 90
-  const frontFace = turnFrontFrame.value?.parentElement
-  const backFace = turnBackFrame.value?.parentElement
-  if (frontFace) frontFace.style.visibility = pastHalf ? 'hidden' : 'visible'
-  if (backFace) backFace.style.visibility = pastHalf ? 'visible' : 'hidden'
+  if (pastHalf !== lastPastHalf) {
+    lastPastHalf = pastHalf
+    const frontFace = turnFrontFrame.value?.parentElement
+    const backFace = turnBackFrame.value?.parentElement
+    if (frontFace) frontFace.style.visibility = pastHalf ? 'hidden' : 'visible'
+    if (backFace) backFace.style.visibility = pastHalf ? 'visible' : 'hidden'
+  }
   host.style.setProperty('--turn-angle', angle + 'deg')
-  host.style.setProperty('--fold', fold.toFixed(3))
+  host.style.setProperty('--fold', (fold * 0.20).toFixed(3))
   host.style.setProperty('--shade-front', (0.04 + 0.30 * fold).toFixed(3))
   host.style.setProperty('--shade-back', (0.04 + 0.26 * fold).toFixed(3))
   host.style.setProperty('--shade-inner', (0.36 * fold).toFixed(3))
-  host.style.setProperty('--shade-cast', (0.06 + 0.20 * fold).toFixed(3))
 }
 
 function runTurnAnimation(next) {
@@ -802,9 +979,12 @@ async function pageFlip(direction) {
     return
   }
   if (loading.value || error.value) return
-  // 翻到最后几页时先按需补齐后续章节，让渐进加载对翻页无感
-  if (next && pageCount.value - 1 - page.value <= 6 && loadedSectionCount < props.sections.length) {
-    await ensureSectionsUpTo(loadedSectionCount + 4)
+  // 接近窗口末尾时先按需解析并扩展/滑动窗口，保证翻页目标列始终在窗口内
+  if (next && windowEnd < props.sections.length && pageCount.value - 1 - page.value <= 6) {
+    await ensureSectionsUpTo(windowEnd + 4)
+    if (!rootEl.value) return
+    extendWindowToLoaded()
+    if (pageCount.value - 1 - page.value <= 6) maybeSlideWindow()
     if (!rootEl.value) return
   }
   const maxPage = pageCount.value - 1
@@ -827,6 +1007,7 @@ async function pageFlip(direction) {
   applyPage(next ? rightFrame.value : leftFrame.value, next ? targetRight : targetLeft)
 
   turnNext.value = next
+  lastPastHalf = null
   setTurnVars(0, 0)
   await nextTick()
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -851,6 +1032,8 @@ async function pageFlip(direction) {
   flipping.value = false
   cleanupTurn()
   emitProgress()
+  // 翻页动画已结束、静态页就位，此时滑动窗口不会打断 3D 合成
+  maybeSlideWindow()
 
   const queued = queuedFlipDirection
   queuedFlipDirection = 0
@@ -867,25 +1050,20 @@ function goToPage(target) {
 }
 async function scrollToSection(index, opts = {}) {
   if (loading.value || !pageCount.value) return
-  await ensureSectionsUpTo(index)
-  if (!rootEl.value) return
-  const total = props.sections.length || 1
-  const starts = sectionStartPages()
-  const target = starts?.[index] ?? Math.round((index / total) * (pageCount.value - 1))
-  goToPage(target)
+  const gStart = await moveWindowToSection(index)
+  if (!rootEl.value || gStart == null) return
+  goToPage(gStart)
 }
 async function scrollToFraction(fraction) {
   if (loading.value || !pageCount.value) return
-  // 进度条是按全书章节比例映射的，先补到目标章节再换算列号
+  // 进度条是按全书章节比例映射的，先移动窗口到目标章节再换算全局列号
   const total = props.sections.length || 1
   const idx = Math.min(total - 1, Math.max(0, Math.floor((fraction || 0) * total)))
-  await ensureSectionsUpTo(idx)
-  if (!rootEl.value) return
-  const starts = sectionStartPages()
-  const start = starts?.[idx] ?? Math.round((idx / total) * (pageCount.value - 1))
-  const next = starts?.[idx + 1] ?? pageCount.value
+  const gStart = await moveWindowToSection(idx)
+  if (!rootEl.value || gStart == null) return
+  const gNext = sectionGlobalStarts.get(idx + 1) ?? pageCount.value
   const within = (fraction || 0) * total - idx
-  goToPage(Math.round(start + within * Math.max(0, next - start)))
+  goToPage(Math.round(gStart + within * Math.max(0, gNext - gStart)))
 }
 
 // 以下接口与 ScrollContinuousReader 对齐，供外壳的目录/进度/朗读逻辑统一调用
@@ -899,7 +1077,14 @@ async function loadSection(index) { await ensureSectionsUpTo(index) }
 function isSectionLoaded(index) { return index < loadedSectionCount }
 function getSectionText(index) {
   const doc = leftFrame.value?.contentDocument
-  return doc?.querySelector(`.book-section[data-index="${index}"]`)?.innerText || ''
+  const el = doc?.querySelector(`.book-section[data-index="${index}"]`)
+  if (el) return el.innerText || ''
+  // 窗口外章节从解析缓存取文本，保证目录/朗读/搜索不受滑动窗口影响
+  const cached = parsedSections.get(index)
+  if (!cached || !doc) return ''
+  const holder = doc.createElement('div')
+  holder.innerHTML = cached.body.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|h[1-6]|li)>/gi, '\n')
+  return holder.textContent || ''
 }
 function getSectionTextLength(index) { return getSectionText(index).length }
 function clearSelection() {
@@ -970,9 +1155,8 @@ onMounted(async () => {
     if (!rootEl.value || !loading.value) return
     const doc = leftFrame.value?.contentDocument
     if (doc?.body?.querySelector?.('.book-section')) {
-      for (const frame of [leftFrame.value, rightFrame.value, turnFrontFrame.value, turnBackFrame.value]) {
-        injectPageCss(frame)
-      }
+      for (const frame of allFrames()) injectPageCss(frame)
+      if (doc.__bookReady == null) doc.__bookReady = true
       finishInitialLoad()
     } else {
       error.value = '书页加载超时，请切换版式后重试'
@@ -1172,7 +1356,6 @@ defineExpose({
   --shade-front: 0.04;
   --shade-back: 0.04;
   --shade-inner: 0;
-  --shade-cast: 0.06;
   position: absolute;
   left: var(--page-left);
   top: var(--page-top);
@@ -1192,9 +1375,12 @@ defineExpose({
   height: var(--page-h);
   transform-style: preserve-3d;
   transform: rotateY(var(--turn-angle));
-  will-change: transform;
   z-index: 2;
 }
+/* 仅在翻页动画期间提升为合成层，避免平时占用大块 GPU 纹理 */
+.book-turn-host.is-active .turn-leaf { will-change: transform; }
+.book-turn-host.is-active .turn-face-shade,
+.book-turn-host.is-active .turn-inner-shadow { will-change: opacity; }
 .book-turn-host.is-next .turn-leaf { left: var(--page-w); transform-origin: 0 50%; }
 .book-turn-host.is-prev .turn-leaf { left: 0; transform-origin: 100% 50%; }
 .turn-face {
@@ -1204,7 +1390,8 @@ defineExpose({
   background: var(--book-paper, var(--cr-paper, #fdfaf3));
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, var(--shade-cast));
+  contain: paint;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
 }
 .turn-face.back { transform: rotateY(180deg); }
 .turn-iframe {
@@ -1213,34 +1400,36 @@ defineExpose({
   border: 0;
   display: block;
   background: var(--book-paper, var(--cr-paper, #fdfaf3));
+  contain: layout paint;
 }
 .turn-face-shade {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
-/* 折痕明暗随角度移动：靠近书脊一侧渐暗，中段带纸面弯曲高光 */
+/* 静态渐变 + opacity 控制折痕明暗与纸面高光：每帧只改 opacity，绝不重绘 gradient */
 .book-turn-host.is-next .turn-face.front .turn-face-shade {
-  background: linear-gradient(
-    90deg,
-    rgba(0, 0, 0, var(--shade-front)) 0%,
-    rgba(255, 255, 255, calc(var(--fold) * 0.20)) 42%,
-    rgba(0, 0, 0, 0) 82%
-  );
+  background: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.35) 42%, transparent 82%);
+  opacity: var(--shade-front);
 }
 .book-turn-host.is-prev .turn-face.front .turn-face-shade {
-  background: linear-gradient(
-    270deg,
-    rgba(0, 0, 0, var(--shade-front)) 0%,
-    rgba(255, 255, 255, calc(var(--fold) * 0.20)) 42%,
-    rgba(0, 0, 0, 0) 82%
-  );
+  background: linear-gradient(270deg, #000 0%, rgba(0, 0, 0, 0.35) 42%, transparent 82%);
+  opacity: var(--shade-front);
 }
 .book-turn-host.is-next .turn-face.back .turn-face-shade {
-  background: linear-gradient(270deg, rgba(0, 0, 0, var(--shade-back)) 0%, rgba(0, 0, 0, 0) 72%);
+  background: linear-gradient(270deg, #000 0%, transparent 72%);
+  opacity: var(--shade-back);
 }
 .book-turn-host.is-prev .turn-face.back .turn-face-shade {
-  background: linear-gradient(90deg, rgba(0, 0, 0, var(--shade-back)) 0%, rgba(0, 0, 0, 0) 72%);
+  background: linear-gradient(90deg, #000 0%, transparent 72%);
+  opacity: var(--shade-back);
+}
+.turn-face.front .turn-face-shade::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 10%, #fff 42%, transparent 82%);
+  opacity: var(--fold);
 }
 /* 翻起书叶投在下方露出的书页上的内阴影 */
 .turn-inner-shadow {
@@ -1253,10 +1442,12 @@ defineExpose({
 }
 .book-turn-host.is-next .turn-inner-shadow {
   left: var(--page-w);
-  background: linear-gradient(90deg, rgba(0, 0, 0, var(--shade-inner)) 0%, rgba(0, 0, 0, 0) 100%);
+  background: linear-gradient(90deg, #000 0%, transparent 100%);
+  opacity: var(--shade-inner);
 }
 .book-turn-host.is-prev .turn-inner-shadow {
   right: var(--page-w);
-  background: linear-gradient(270deg, rgba(0, 0, 0, var(--shade-inner)) 0%, rgba(0, 0, 0, 0) 100%);
+  background: linear-gradient(270deg, #000 0%, transparent 100%);
+  opacity: var(--shade-inner);
 }
 </style>
