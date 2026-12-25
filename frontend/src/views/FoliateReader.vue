@@ -1,4 +1,5 @@
 <template>
+  <Teleport to="body">
   <div ref="rootEl" class="foliate-reader" :class="{ fullscreen }" :style="readerRootStyle">
     <!-- 顶部工具栏 -->
     <header class="fr-header" :class="{ hidden: fullscreen }">
@@ -440,6 +441,7 @@
       </aside>
     </transition>
   </div>
+  </Teleport>
 </template>
 
 <script setup>
@@ -1807,7 +1809,16 @@ function onKey(e) {
   }
 }
 
+// 阅读器已 Teleport 到 body：隐藏底层应用容器，避免手机 WebView 合成器把书架页旧帧残留到阅读器内
+let hiddenAppEl = null
+let hiddenAppVisibility = ''
+
 onMounted(async () => {
+  hiddenAppEl = document.querySelector('.m-app, .app-layout')
+  if (hiddenAppEl) {
+    hiddenAppVisibility = hiddenAppEl.style.visibility
+    hiddenAppEl.style.visibility = 'hidden'
+  }
   document.addEventListener('keydown', onKey)
   document.addEventListener('mousedown', onDocMouseDown)
   window.addEventListener('pagehide', onPageHide)
@@ -1848,6 +1859,10 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (hiddenAppEl) {
+    hiddenAppEl.style.visibility = hiddenAppVisibility
+    hiddenAppEl = null
+  }
   hideTapHint()
   document.removeEventListener('keydown', onKey)
   document.removeEventListener('mousedown', onDocMouseDown)
@@ -1870,7 +1885,9 @@ onBeforeUnmount(() => {
   flex-direction: column;
   background: #f1f5f9;
   color: #1f2937;
-  z-index: 100;
+  /* 独立层叠上下文 + 高层级：避免手机 WebView 把下层书架页合成/残留到阅读器内 */
+  isolation: isolate;
+  z-index: 1000;
 }
 .foliate-reader.fullscreen { background: #000; }
 
@@ -1881,8 +1898,8 @@ onBeforeUnmount(() => {
   row-gap: 4px;
   gap: 8px;
   padding: 10px 16px;
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(12px);
+  /* 不透明背景：移动端 WebView 的 backdrop-filter 会采样下层旧帧造成书卡/导航条穿透 */
+  background: #fff;
   border-bottom: 1px solid rgba(0, 0, 0, 0.06);
   position: relative;
   z-index: 5;

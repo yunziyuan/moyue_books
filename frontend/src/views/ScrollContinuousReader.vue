@@ -39,6 +39,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { normTtsText } from '@/utils/ttsPlayer'
+import { getTrackedBlobText, resolveTrackedBlobDataUrl } from '@/utils/foliateBook'
 
 const props = defineProps({
   sections: { type: Array, required: true },
@@ -194,16 +195,22 @@ onBeforeUnmount(() => {
   iframeRefs.clear()
 })
 
-// 手机 WebView（尤其 Android capacitor://localhost）对 <iframe srcdoc> 内引用 blob: 子资源支持不佳：
-// 渲染阻塞的外链 blob 样式表可能一直挂起，导致整章白屏、需手动滑动触发重绘才显示正文。
-// 把 foliate 生成的 blob: 资源内联成 data URL，使 srcdoc 完全自包含，兼容手机浏览器与原生 WebView。
+// 手机 WebView（尤其飞牛 iOS 客户端 WKWebView / Android capacitor://localhost）
+// 对 <iframe srcdoc> 内引用 blob: 子资源支持不佳，甚至无法 fetch(blob:)，导致正文白屏。
+// 这里从 foliate-js 解析期追踪的原始内容直接生成 data URL，使 srcdoc 完全自包含，
+// 既绕开 blob: 限制，又省去逐资源的 fetch(blob:) 请求。
 const blobDataUrlCache = new Map()
 
-const MAX_INLINE_BLOB_BYTES = 2 * 1024 * 1024
+const MAX_INLINE_BLOB_BYTES = 4 * 1024 * 1024
 
 async function blobToDataUrl(url, maxBytes = MAX_INLINE_BLOB_BYTES) {
   if (blobDataUrlCache.has(url)) return blobDataUrlCache.get(url)
   const p = (async () => {
+    const tracked = await resolveTrackedBlobDataUrl(url)
+    if (tracked) {
+      if (tracked.length > maxBytes * 1.4) throw new Error('blob too large')
+      return tracked
+    }
     const res = await fetch(url)
     if (!res.ok) throw new Error('fetch blob failed')
     const blob = await res.blob()
@@ -243,20 +250,24 @@ async function inlineBlobResources(html) {
     const m = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i)
     if (!m || !m[1].startsWith('blob:')) continue
     try {
-      const res = await fetch(m[1])
-      if (!res.ok) continue
-      const css = await inlineBlobCss(await res.text())
+      let css = await getTrackedBlobText(m[1])
+      if (css == null) {
+        const res = await fetch(m[1])
+        if (!res.ok) continue
+        css = await res.text()
+      }
+      css = await inlineBlobCss(css)
       out = out.slice(0, links[i].index) + `<style data-inline-css="1">${css.replace(/<\/style/gi, '<\\/style')}</style>` + out.slice(links[i].index + tag.length)
     } catch { /* 保留原 link 回退 */ }
   }
-  // src="blob:..."（图片等）→ data URL
-  const srcs = [...out.matchAll(/(\bsrc\s*=\s*["'])(blob:[^"']+)(["'])/gi)]
-  for (let i = srcs.length - 1; i >= 0; i--) {
-    const [full, pre, url, post] = srcs[i]
+  // 其余所有 blob: 引用（@import、style 属性、srcset、SVG href、src 等）统一转 data URL
+  // 排除 & 避免把 HTML 实体（如 &quot;）拼进 URL
+  const remaining = [...new Set(out.match(/blob:[^"'\s&)>]+/g) || [])]
+  for (const url of remaining) {
     try {
       const data = await blobToDataUrl(url)
-      out = out.slice(0, srcs[i].index) + pre + data + post + out.slice(srcs[i].index + full.length)
-    } catch { /* 保留原 src 回退 */ }
+      out = out.split(url).join(data)
+    } catch { /* 保留原 url 回退 */ }
   }
   return out
 }
@@ -278,9 +289,13 @@ async function loadBlock(idx) {
       block.srcdoc = null
       if (typeof src === 'string' && src.startsWith('blob:')) {
         try {
-          const res = await fetch(src)
-          if (res.ok) block.srcdoc = await inlineBlobResources(await res.text())
-        } catch { /* fetch 失败则回退：直接用 :src 加载 blob URL */ }
+          let html = await getTrackedBlobText(src)
+          if (html == null) {
+            const res = await fetch(src)
+            if (res.ok) html = await res.text()
+          }
+          if (html != null) block.srcdoc = await inlineBlobResources(html)
+        } catch { /* 读取失败则回退：直接用 :src 加载 blob URL */ }
       }
       block.loaded = true
       block.loading = false

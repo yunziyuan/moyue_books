@@ -48,10 +48,97 @@ export async function openBookWithFileFallback(file, openBook) {
   }
 }
 
+// ===== blob: 资源追踪 =====
+// foliate-js 的 Loader 把章节与图片/样式等资源都生成 blob: URL 供 <iframe src> 使用。
+// 飞牛 iOS 客户端 WKWebView 无法在 iframe / fetch 中使用 blob: URL，导致阅读页正文空白。
+// 这里在解析期记录每个 blob: URL 对应的原始内容，阅读器即可直接内联为 srcdoc / data URL，
+// 既绕开 blob: 限制，也省去逐资源的 fetch(blob:) 请求（手机端更快）。
+const blobSources = new Map()   // blobUrl -> { data, typeP }
+const dataUrlCache = new Map()  // blobUrl -> Promise<dataURL|null>
+let readyQueue = []
+let createObjectURLHooked = false
+
+function hookCreateObjectURL() {
+  if (createObjectURLHooked || typeof URL.createObjectURL !== 'function') return
+  createObjectURLHooked = true
+  const original = URL.createObjectURL.bind(URL)
+  URL.createObjectURL = function (obj) {
+    const url = original(obj)
+    const item = readyQueue.shift()
+    if (item) blobSources.set(url, item)
+    return url
+  }
+}
+
+function trackLoaderData(book) {
+  const target = book?.transformTarget
+  if (!target?.addEventListener) return
+  hookCreateObjectURL()
+  readyQueue = []
+  target.addEventListener('data', (event) => {
+    const detail = event.detail
+    if (!detail) return
+    const typeP = Promise.resolve(detail.type)
+    // createURL 在 await data → await type 之后同步调用 createObjectURL；
+    // 微任务顺序保证入队顺序与 createObjectURL 调用顺序一致，FIFO 即可一一配对。
+    detail.data = Promise.resolve(detail.data).then((data) => {
+      readyQueue.push({ data, typeP })
+      return data
+    })
+  })
+}
+
+function blobValueToDataUrl(data, typeP) {
+  return Promise.resolve(typeP).then((type) => {
+    const blob = data instanceof Blob
+      ? data
+      : new Blob([data], { type: type || 'application/octet-stream' })
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(reader.error || new Error('读取资源失败'))
+      reader.readAsDataURL(blob)
+    })
+  })
+}
+
+function readBlobText(blob) {
+  if (typeof blob.text === 'function') return blob.text()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.onerror = () => reject(reader.error || new Error('读取文本失败'))
+    reader.readAsText(blob)
+  })
+}
+
+/** 获取解析器缓存中的原始文本（章节 HTML / CSS），不依赖 fetch(blob:) */
+export function getTrackedBlobText(url) {
+  const item = blobSources.get(url)
+  if (!item) return null
+  return Promise.resolve(item.data).then(data =>
+    typeof data === 'string' ? data : data instanceof Blob ? readBlobText(data) : null
+  )
+}
+
+/** 把解析器生成的 blob: URL 转成 data URL；未追踪时返回 null 由调用方回退 fetch */
+export function resolveTrackedBlobDataUrl(url) {
+  if (dataUrlCache.has(url)) return dataUrlCache.get(url)
+  const item = blobSources.get(url)
+  if (!item) return null
+  const p = blobValueToDataUrl(item.data, item.typeP).catch(() => null)
+  dataUrlCache.set(url, p)
+  return p
+}
+
 /** 统一打开入口：供阅读页解析使用，与 LightRead 的 makeFoliateBook 同源策略 */
 export async function makeFoliateBook(file) {
   const { makeBook } = await import('foliate-js/view.js')
-  return openBookWithFileFallback(file, makeBook)
+  const book = await openBookWithFileFallback(file, makeBook)
+  blobSources.clear()
+  dataUrlCache.clear()
+  trackLoaderData(book)
+  return book
 }
 
 /**
